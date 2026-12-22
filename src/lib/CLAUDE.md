@@ -75,6 +75,19 @@ a Web Worker.
   `githubToken` threads through `detectDefaultBranch`/`cloneRepo`/`fetchRepo` (and the worker
   `analyze`/`analyzeIncremental`) into isomorphic-git's `onAuth`, which fires on a 401 and retries with Basic auth
   (`{ username: token, password: 'x-oauth-basic' }`) to clone private repos.
+- `git/repo-fs.ts` — `openRepoFs`, the only way to open a repo's LightningFS. It plugs in a storage backend
+  (`createRepoStorage`) that splits files above 16 MiB into parts and turns every IndexedDB failure into an error that
+  `isStorageError` recognizes. Tests: `tests/repo-fs.test.ts`, with an in-memory `KeyValueStore`.
+    - Gotcha/Why: browsers cap one stored value separately from the quota. Chromium's private windows refuse values
+      above 127 MiB with gigabytes free, so a big repo's pack couldn't be stored in one piece. Don't tune the part size
+      to a repo; it only has to stay far below any browser's cap.
+    - Gotcha/Why: an aborted IndexedDB transaction can have a `null` error. isomorphic-git sets `err.caller` on whatever
+      it catches, so a raw rejection surfaced as "Cannot set properties of null". Never let one through unwrapped.
+    - Files up to the part size are stored as LightningFS itself would, and one-piece large files from before the split
+      still read fine, so old clones keep working.
+- `worker/classify-error.ts` — Maps a pipeline failure to the user-facing message and `ErrorKind`. Storage errors are
+  recognized by name first, since their details can hold numbers that look like HTTP statuses. Pages can't tell whether
+  a window is private, so the messages only suggest it.
 - `git/history.ts` — Commit log grouped by date, consecutive date generation, gap filling. `CommitEntry` stores
   per-commit metadata (hash, author, message, timestamp, parentOids). `DailyCommit` holds the `commits` of one UTC
   author date, plus their `messages`, deduplicated `authors` (`"Name <email>"`), and the last one's `hash`, all

@@ -7,7 +7,7 @@
     import { parseRepoUrl, parseRepoFromPathname } from '#lib/url.js'
     import { isSelfHostedProxy } from '#lib/cors-proxy.js'
     import { githubTokenState } from '#lib/github-token.svelte.js'
-    import { formatBytes, getResult, saveResult } from '#lib/cache.js'
+    import { formatBytes, getResult, listCachedRepos, saveResult } from '#lib/cache.js'
     import { saveVisit } from '#lib/recent-repos.js'
     import { fetchServerResult, uploadServerResult } from '#lib/server-cache.js'
     import { countingEngineVersion } from '#lib/engine-version.js'
@@ -35,6 +35,7 @@
     let phase = $state<Phase>('idle')
     let errorMessage = $state('')
     let errorKind = $state<ErrorKind>('unknown')
+    let hasCachedRepos = $state(false)
 
     // Clone progress
     let clonePhase = $state('')
@@ -263,6 +264,14 @@
         }
     }
 
+    /** "Manage cache" leads to a section that only exists when there's something to delete */
+    const checkForCachedRepos = async () => {
+        hasCachedRepos = await listCachedRepos().then(
+            (repos) => repos.length > 0,
+            () => false,
+        )
+    }
+
     const handleProgress = (event: ProgressEvent) => {
         // Ignore stale events that arrive after cancel (the worker may still send
         // an abort-triggered error before terminate() kills it)
@@ -317,6 +326,7 @@
                 phase = 'error'
                 errorMessage = event.message
                 errorKind = event.kind
+                if (event.kind === 'indexeddb-full') void checkForCachedRepos()
                 break
             case 'size-warning':
                 sizeWarningBytes = event.estimatedBytes
@@ -629,7 +639,10 @@
 
     /** Whether the error kind supports a retry button */
     const retryable = $derived(
-        errorKind === 'cors-proxy-down' || errorKind === 'network-lost' || errorKind === 'unknown',
+        errorKind === 'cors-proxy-down' ||
+            errorKind === 'network-lost' ||
+            errorKind === 'indexeddb-full' ||
+            errorKind === 'unknown',
     )
 
     const displayDays = $derived(result?.days ?? streamingDays)
@@ -738,7 +751,7 @@
                                 {errorKind === 'network-lost' ? 'Retry (resumes)' : 'Retry'}
                             </button>
                         {/if}
-                        {#if errorKind === 'indexeddb-full'}
+                        {#if errorKind === 'indexeddb-full' && hasCachedRepos}
                             <button
                                 onclick={() => {
                                     const el = document.getElementById('cache-manager')
@@ -746,7 +759,7 @@
                                         el.scrollIntoView({ behavior: 'smooth' })
                                     }
                                 }}
-                                class="btn-primary text-sm"
+                                class="btn-ghost text-sm"
                             >
                                 Manage cache
                             </button>

@@ -4,12 +4,13 @@ import { Buffer } from 'buffer'
 
 import * as Comlink from 'comlink'
 import git from 'isomorphic-git'
-import LightningFS from '@isomorphic-git/lightning-fs'
 import { configureSync, getConsoleSink, getLogger } from '@logtape/logtape'
-import type { AnalysisResult, ErrorKind, ProgressEvent } from '../types'
+import type { AnalysisResult, ProgressEvent } from '../types'
 import { cloneRepo, detectDefaultBranch, fetchRepo, getRemoteBranchHead, waitForBodyCleanups } from '../git/clone'
 import { analyzeLocalRepo, rollOnAnalysis, type LocalRepo } from '../git/pipeline'
+import { openRepoFs } from '../git/repo-fs'
 import { parseRepoUrl, repoToDir, repoToFsName } from '../url'
+import { classifyError } from './classify-error'
 
 // Configure LogTape for the worker context
 configureSync({
@@ -20,57 +21,6 @@ configureSync({
 const logger = getLogger(['git-strata', 'pipeline'])
 
 type ProgressCallback = (event: ProgressEvent) => void
-
-const classifyError = (error: unknown): { message: string; kind: ErrorKind } => {
-    const raw = error instanceof Error ? error.message : String(error)
-    const lower = raw.toLowerCase()
-
-    if (lower.includes('404') || lower.includes('not found'))
-        return {
-            message: "Couldn't find this repository. Check the URL and make sure it's public.",
-            kind: 'not-found',
-        }
-
-    if (lower.includes('401') || lower.includes('403') || lower.includes('auth'))
-        return {
-            message: 'This looks like a private repository. You need a GitHub token to analyze your private repos.',
-            kind: 'auth-required',
-        }
-
-    if (
-        lower.includes('cors') ||
-        lower.includes('failed to fetch') ||
-        lower.includes('load failed') ||
-        lower.includes('networkerror')
-    ) {
-        if (lower.includes('network') || lower.includes('offline') || lower.includes('lost'))
-            return {
-                message: 'Network connection lost. Reconnect and try again.',
-                kind: 'network-lost',
-            }
-        return {
-            message: 'Our download proxy is temporarily unavailable. Please try again in a moment.',
-            kind: 'cors-proxy-down',
-        }
-    }
-
-    if (lower.includes('timed out'))
-        return {
-            message: 'The connection timed out — the repository may be too large to clone in the browser.',
-            kind: 'repo-too-large',
-        }
-
-    if (lower.includes('quota') || lower.includes('storage') || lower.includes('indexeddb'))
-        return {
-            message: "Your browser's storage is full. Clear some cached repos in the footer menu.",
-            kind: 'indexeddb-full',
-        }
-
-    if (lower.includes('abort') || lower.includes('cancel'))
-        return { message: 'Analysis cancelled.', kind: 'cancelled' }
-
-    return { message: raw, kind: 'unknown' }
-}
 
 const throwIfAborted = (signal: AbortSignal) => {
     if (signal.aborted) throw new Error('Cancelled')
@@ -85,7 +35,7 @@ const cloneFresh = async (options: Parameters<typeof cloneRepo>[0] & { fsName: s
         await cloneRepo(cloneOptions)
     } catch (cloneError) {
         logger.warning('Clone failed, wiping LightningFS database "{fsName}"', { fsName })
-        new LightningFS(fsName, { wipe: true })
+        openRepoFs(fsName, { wipe: true })
         throw cloneError
     }
     logger.info('Clone complete')
@@ -124,7 +74,7 @@ const analyzerApi = {
         const parsed = parseRepoUrl(repoInput)
         const dir = repoToDir(parsed)
         const fsName = repoToFsName(parsed)
-        const fs = new LightningFS(fsName)
+        const fs = openRepoFs(fsName)
 
         return reportErrors(onProgress, async () => {
             onProgress({ type: 'clone', phase: 'Detecting default branch...', loaded: 0, total: 0 })
@@ -161,7 +111,7 @@ const analyzerApi = {
         const parsed = parseRepoUrl(repoInput)
         const dir = repoToDir(parsed)
         const fsName = repoToFsName(parsed)
-        const fs = new LightningFS(fsName)
+        const fs = openRepoFs(fsName)
         const defaultBranch = cachedResult.defaultBranch
         const localBranchRef = `refs/heads/${defaultBranch}`
 

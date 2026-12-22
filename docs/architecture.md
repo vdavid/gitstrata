@@ -10,6 +10,7 @@ Details: [`src/lib/CLAUDE.md`](../src/lib/CLAUDE.md)
 | ------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `components/`       | Svelte UI — `ResultsChart`, `ResultsTable`, `ResultsSummary`, `PipelineProgress`, `RepoInput`, era-markers plugin |
 | `git/clone.ts`      | Clone/fetch via isomorphic-git + lightning-fs, abort support, staleness monitor                                   |
+| `git/repo-fs.ts`    | Repo filesystem: LightningFS with large files split, and recognizable storage errors                              |
 | `git/history.ts`    | Commit log grouped by date, full DAG walk, `CompactOidSet` dedup                                                  |
 | `git/count.ts`      | Line counting per tree, prod/test classification, blob dedup, incremental tree diffing                            |
 | `git/mailmap.ts`    | `.mailmap` parsing and author normalization                                                                       |
