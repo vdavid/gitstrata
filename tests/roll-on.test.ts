@@ -394,6 +394,70 @@ describe('unrecognized files', () => {
     })
 })
 
+describe('extensions shared by two kinds of files', () => {
+    let repo: Repo
+
+    afterEach(() => repo.cleanup())
+
+    it('decides by content, and rolls on to the same result as a full run when a file changes kind', async () => {
+        repo = createRepo()
+        await repo.init()
+        const qt = '<?xml version="1.0"?>\n<TS version="2.1">\n</TS>\n'
+        const cram = 'Run it:\n\n  $ dune build\n'
+        const c1Files: Files = { 'app_hu.ts': qt, 'main.ts': lines(4), 'test/run.t': cram, 'flip.ts': lines(2) }
+        const c1 = await repo.commit({ files: c1Files, date: '2024-01-01', parents: [] })
+        const cached = await analyzeLocalRepo(makeLocalRepo(repo, c1))
+        expect(cached.days[0].languages).toEqual({
+            translations: { total: 3 },
+            typescript: { total: 6, prod: 6, test: 0 },
+            cram: { total: 3, prod: 0, test: 3 },
+        })
+
+        const c2Files: Files = { ...c1Files, 'flip.ts': qt, 'test/run.t': 'use strict;\n' }
+        const c2 = await repo.commit({ files: c2Files, date: '2024-01-03', parents: [c1] })
+        const full = await analyzeLocalRepo(makeLocalRepo(repo, c2))
+        const rolled = await rollOnAnalysis(makeLocalRepo(repo, c2), cached)
+
+        expect(full.days.at(-1)?.languages).toEqual({
+            translations: { total: 6 },
+            typescript: { total: 4, prod: 4, test: 0 },
+            perl: { total: 1, prod: 0, test: 1 },
+        })
+        expect(withoutTimestamp(rolled)).toEqual(withoutTimestamp(full))
+    })
+
+    it('still looks at files that are not valid UTF-8', async () => {
+        repo = createRepo()
+        await repo.init()
+        await repo.commit({ files: { 'a.md': 'a\n' }, date: '2024-01-01', parents: [] })
+        const latin1 = (text: string) => new Uint8Array([...text].map((char) => char.charCodeAt(0)))
+        const write = (blob: Uint8Array) => git.writeBlob({ fs: repo.fs, dir: repo.dir, blob })
+        const tree = await git.writeTree({
+            fs: repo.fs,
+            dir: repo.dir,
+            tree: [
+                { mode: '100644', path: 'app_hu.ts', oid: await write(latin1('<TS>\nk\xe9k\n</TS>\n')), type: 'blob' },
+                { mode: '100644', path: 'b.t', oid: await write(latin1('use utf8;\n# \xe9\n')), type: 'blob' },
+            ],
+        })
+        const signature = { name: 'Ann', email: 'ann@example.com', timestamp: 1_704_300_000, timezoneOffset: 0 }
+        const c1 = await git.commit({
+            fs: repo.fs,
+            dir: repo.dir,
+            message: 'latin1',
+            tree,
+            parent: [],
+            author: signature,
+            ref: 'refs/heads/latin1',
+        })
+        const result = await analyzeLocalRepo(makeLocalRepo(repo, c1))
+        expect(result.days[0].languages).toEqual({
+            translations: { total: 3 },
+            perl: { total: 2, prod: 0, test: 2 },
+        })
+    })
+})
+
 describe('same-second commits', () => {
     let repo: Repo
 

@@ -293,6 +293,9 @@ test snapshots. `src/lib/languages.ts` has the full list.
 
 **Files without a telling extension:** match by filename first (`Makefile`, `LICENSE`, dotfiles), then by shebang.
 
+**Extensions that unrelated files share:** content decides. `.ts` files that open as Qt Linguist XML are translations,
+and `.t` files count as Perl only when they contain Perl; Cram tests get their own entry.
+
 **Ambiguity handling:** `.h` is assigned to C by default. If the repo contains any `.cpp`/`.cc`/`.cxx` files, reassign
 all `.h` files to C++ instead (check once at the start of processing each commit's tree).
 

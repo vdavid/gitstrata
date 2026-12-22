@@ -620,6 +620,13 @@ const languages: readonly LanguageDefinition[] = [
         isMeta: true,
     },
     {
+        // Shell sessions with expected output. They share `.t` with Perl, so only content tells them apart
+        id: 'cram',
+        name: 'Cram tests',
+        extensions: [],
+        testFilePatterns: ['*'],
+    },
+    {
         id: 'snapshots',
         name: 'Test snapshots',
         extensions: ['.snap', '.ambr'],
@@ -869,6 +876,37 @@ export const detectLanguageByContent = (content: string): LanguageDefinition | u
     const interpreter = getBasename(command)
     // `python3.12` → `python`
     return interpreterToLanguageMap.get(interpreter) ?? interpreterToLanguageMap.get(interpreter.replace(/[\d.]+$/, ''))
+}
+
+const perlPattern =
+    /^(?:#!.*\bperl|(?:use|no|require|package)\s[^\n]*;|(?:my|our|local)\s*[$@%(]|BEGIN\s*\{|\s*print\s+["']|[$@%]\w+\s*=|=(?:pod|head1)\b)/m
+const rakuPattern = /^use\s+v6/m
+const cramPattern = /^ {2}\$ /m
+
+/** For extensions that unrelated kinds of files share: the ID that the content points to, if any. */
+const extensionToContentCheckMap = new Map<string, (content: string) => string | undefined>([
+    // Qt Linguist translations are XML. No TypeScript file starts like this
+    ['.ts', (content) => (/^\s*<(?:\?xml|!DOCTYPE TS|TS[\s>])/.test(content) ? 'translations' : 'typescript')],
+    // Perl goes first: its heredocs may hold `  $ command` lines, while Cram indents any code it embeds
+    [
+        '.t',
+        (content) => {
+            if (perlPattern.test(content) && !rakuPattern.test(content)) return 'perl'
+            return cramPattern.test(content) ? 'cram' : undefined
+        },
+    ],
+])
+
+/** The final say on a file's language, given what its path says (`detectLanguageByPath`) and its content. */
+export const detectLanguage = (
+    path: string,
+    languageByPath: LanguageDefinition | undefined,
+    content: string,
+): LanguageDefinition | undefined => {
+    const checkContent = languageByPath && extensionToContentCheckMap.get(getExtension(path))
+    if (!checkContent) return languageByPath ?? detectLanguageByContent(content)
+    const id = checkContent(content)
+    return id ? idToLanguageMap.get(id) : detectLanguageByContent(content)
 }
 
 /** How the "Other" breakdown names an unrecognized file: by extension, or by filename when it has none. */

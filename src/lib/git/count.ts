@@ -3,7 +3,7 @@ import type { LanguageDefinition } from '../types'
 import type { DayStats, LanguageCount } from '../types'
 import {
     defaultTestDirPatterns,
-    detectLanguageByContent,
+    detectLanguage,
     detectLanguageByPath,
     getExtension,
     getLanguages,
@@ -227,7 +227,10 @@ export interface TreeLanguageState {
 
 const isCppSourcePath = (path: string): boolean => isCppSourceExtension(getExtension(path))
 
-/** Keyed by the language its path implies too: the same `.h` blob is C in one tree and C++ in another. */
+/**
+ * Keyed by the language its path implies too: the same `.h` blob is C in one tree and C++ in another. What the content
+ * adds (`detectLanguage`) depends on the blob alone, so the key covers it.
+ */
 const makeBlobCacheKey = (oid: string, filePath: string, languageId: string | undefined): string => {
     return `${oid}\0${filePath}\0${languageId ?? ''}`
 }
@@ -461,6 +464,7 @@ const processFile = async (
     }
 
     let content: string | undefined = contentCache.get(oid)
+    let undecodedText = ''
     let lines: number
 
     if (content !== undefined) {
@@ -487,12 +491,14 @@ const processFile = async (
             // Non-UTF-8: count newline bytes directly, skip inline test detection
             lines = countLinesFromBytes(blob)
             content = undefined
+            // Good enough to detect the language: markup and keywords are ASCII
+            undecodedText = new TextDecoder('latin1').decode(blob)
         }
     }
 
     const basename = getBasename(filePath)
 
-    const lang = langByPath ?? (content === undefined ? undefined : detectLanguageByContent(content))
+    const lang = detectLanguage(filePath, langByPath, content ?? undecodedText)
 
     if (!lang) {
         const testLines = isInTestDir(filePath) ? lines : 0

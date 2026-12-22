@@ -19,7 +19,11 @@ a Web Worker.
   to skip prod/test breakdown (HTML, CSS, SQL, Shell, Svelte, Docs, Config, build files, templates, and so on).
     - Ambiguous extensions stay out on purpose: `.inc`, `.def`, `.d`, `.v`, `.l`, `.y` mean different things in
       different repos, and a wrong name is worse than "Unrecognized files".
-    - Known misreads: `.ts` Qt translation files (Bitcoin) count as TypeScript, `.t` cram tests (Dune) as Perl.
+    - `detectLanguage` has the final say once the content is read. For the few extensions that unrelated kinds of files
+      share, it checks content: `.ts` is Translations when it opens as Qt Linguist XML (Bitcoin had 30% "TypeScript"),
+      and `.t` is Perl only with Perl syntax, else Cram tests when it has `  $ command` lines (Dune had 29% "Perl"),
+      else unrecognized. Content that isn't valid UTF-8 gets checked as Latin-1. The result depends on the path and blob
+      alone, so `blobCache` keys and roll-on stay exact.
 - `language-bands.ts` — The one place that decides what the chart, table, and CSV show by name (`computeLanguageBands`)
   and what "Other" holds (`explainOther`). A language gets its own band when its PEAK line count is at least 1% of the
   chart's highest total, up to eight bands. Unrecognized files never get a band: they're always part of "Other", so the

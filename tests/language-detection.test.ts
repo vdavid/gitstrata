@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+    detectLanguage,
     detectLanguageByContent,
     detectLanguageByPath,
     getLanguages,
@@ -78,6 +79,44 @@ describe('isHeaderPath', () => {
         expect(isHeaderPath('src/config.h.in')).toBe(true)
         expect(isHeaderPath('src/a.hpp')).toBe(false)
         expect(isHeaderPath('src/a.c')).toBe(false)
+    })
+})
+
+describe('detectLanguage', () => {
+    const detectWith = (path: string, content: string) => {
+        const byPath = detectLanguageByPath(path, resolveHeaderLanguage(false))
+        return detectLanguage(path, byPath, content)?.id
+    }
+
+    it.each([
+        ['<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE TS>\n<TS version="2.1">', 'translations'],
+        ['\n<!DOCTYPE TS><TS>', 'translations'],
+        ['<TS version="2.0" language="hu">', 'translations'],
+        ['export const a = 1', 'typescript'],
+        ['const xml = `<?xml version="1.0"?><TS>`', 'typescript'],
+        ['<T>(x: T) => x', 'typescript'],
+        ['', 'typescript'],
+    ])('tells Qt translations from TypeScript in .ts: %j', (content, id) => {
+        expect(detectWith('src/locale/app_hu.ts', content)).toBe(id)
+    })
+
+    it('leaves .tsx alone', () => {
+        expect(detectWith('src/App.tsx', '<TS version="2.0">')).toBe('typescript')
+    })
+
+    it.each([
+        ['#!/usr/bin/perl -w\nprint 1', 'perl'],
+        ['use strict;\nuse Test::More;\n', 'perl'],
+        ['BEGIN {\n    chdir "t";\n}', 'perl'],
+        ['print "1..4\\n";\n', 'perl'],
+        ['use Test::More;\nis run(), <<EOT;\n  $ ack foo\nEOT\n', 'perl'],
+        ['Build it:\n\n  $ dune build\n  Error: nope\n  [1]\n', 'cram'],
+        ['  $ cat > a.pl <<EOF\n  > use strict;\n  > EOF\n', 'cram'],
+        ['use v6;\nuse Test;\n', undefined],
+        ['terra add(a : int)\nend\n', undefined],
+        ['#!/bin/sh\necho 1..1\n', 'shell'],
+    ])('only counts Perl as Perl in .t: %j', (content, id) => {
+        expect(detectWith('t/basic.t', content)).toBe(id)
     })
 })
 
