@@ -1,34 +1,19 @@
 <script lang="ts">
-    import { getLanguages } from '#lib/languages.js'
+    import { computeLanguageBands, getLanguageName as langName, sumLanguageLines } from '#lib/language-bands.js'
     import type { DayStats } from '#lib/types.js'
 
     interface Props {
         days: DayStats[]
-        detectedLanguages: string[]
         repoUrl?: string
     }
 
-    let { days, detectedLanguages, repoUrl }: Props = $props()
+    let { days, repoUrl }: Props = $props()
 
-    const languageNameMap = $derived.by(() => {
-        const entries: [string, string][] = getLanguages().map((lang) => [lang.id, lang.name])
-        return Object.fromEntries(entries) as Record<string, string>
-    })
-
-    const langName = (id: string): string => languageNameMap[id] ?? id
-
-    /** Languages that account for >= 5% of total lines at the latest point */
-    const visibleLanguages = $derived.by(() => {
-        if (days.length === 0) return []
-        const last = days[days.length - 1]
-        const totalAtEnd = last.total || 1
-        return detectedLanguages.filter((id) => {
-            const lc = last.languages[id]
-            return lc && lc.total / totalAtEnd >= 0.05
-        })
-    })
-
-    const hasOther = $derived(visibleLanguages.length < detectedLanguages.length)
+    /** Same split as the chart: the columns match its layers */
+    const bands = $derived(computeLanguageBands(days))
+    const visibleLanguages = $derived(bands.own)
+    const hasOther = $derived(bands.rest.length > 0)
+    const otherValue = (day: DayStats): number => sumLanguageLines(day, bands.rest)
 
     type SortKey = 'date' | 'total' | 'other' | string // string for language ids
     type SortDir = 'asc' | 'desc'
@@ -48,14 +33,7 @@
     const getValue = (day: DayStats, key: SortKey): number | string => {
         if (key === 'date') return day.date
         if (key === 'total') return day.total
-        if (key === 'other') {
-            const shownSet = new Set(visibleLanguages)
-            let sum = 0
-            for (const [id, lc] of Object.entries(day.languages)) {
-                if (!shownSet.has(id)) sum += lc.total
-            }
-            return sum
-        }
+        if (key === 'other') return otherValue(day)
         return day.languages[key]?.total ?? 0
     }
 
@@ -85,23 +63,16 @@
     // CSV generation
     const generateCsv = (): string => {
         const columns = ['date', ...visibleLanguages.map(langName)]
-        if (hasOther) columns.push('other')
+        if (hasOther) columns.push('Other')
         columns.push('total')
 
         const header = columns.join(',')
         const rows = days.map((day) => {
             const vals = [day.date]
-            const shownSet = new Set(visibleLanguages)
             for (const id of visibleLanguages) {
                 vals.push(String(day.languages[id]?.total ?? 0))
             }
-            if (hasOther) {
-                let sum = 0
-                for (const [id, lc] of Object.entries(day.languages)) {
-                    if (!shownSet.has(id)) sum += lc.total
-                }
-                vals.push(String(sum))
-            }
+            if (hasOther) vals.push(String(otherValue(day)))
             vals.push(String(day.total))
             return vals.join(',')
         })
@@ -146,15 +117,6 @@
     }
 
     let copyLabel = $state('Copy CSV')
-
-    const otherValue = (day: DayStats): number => {
-        const shownSet = new Set(visibleLanguages)
-        let sum = 0
-        for (const [id, lc] of Object.entries(day.languages)) {
-            if (!shownSet.has(id)) sum += lc.total
-        }
-        return sum
-    }
 </script>
 
 <div class="space-y-3">
@@ -233,7 +195,7 @@
                                     class="hover:text-foreground transition-colors"
                                     style="transition-duration: var(--duration-fast);"
                                     onclick={() => toggleSort('other')}
-                                    aria-label={`Sort by other${ariaSort('other') !== 'none' ? ` (${ariaSort('other')})` : ''}`}
+                                    aria-label={`Sort by Other${ariaSort('other') !== 'none' ? ` (${ariaSort('other')})` : ''}`}
                                 >
                                     Other{sortIndicator('other')}
                                 </button>

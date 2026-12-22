@@ -1,11 +1,19 @@
 <script lang="ts">
     import { browser } from '$app/env'
-    import { getLanguages } from '#lib/languages.js'
+    import {
+        computeLanguageBands,
+        computePeakShares,
+        getLanguageActivity,
+        getLanguageName as langName,
+        sumLanguageLines,
+    } from '#lib/language-bands.js'
+    import { unrecognizedLanguageId } from '#lib/languages.js'
     import type { DayStats } from '#lib/types.js'
     import type { Chart as ChartType, ChartConfiguration, ChartDataset } from 'chart.js'
     import { areaLabelsPlugin } from './chart-area-labels-plugin'
     import { crosshairPlugin } from './chart-crosshair-plugin'
     import { eraMarkersPlugin } from './chart-era-markers-plugin'
+    import OtherBreakdown from './OtherBreakdown.svelte'
 
     interface Props {
         days: DayStats[]
@@ -18,6 +26,9 @@
     }
 
     let { days, detectedLanguages, live = false, highlightDate = null }: Props = $props()
+
+    const bands = $derived(computeLanguageBands(days))
+    const peakShares = $derived(computePeakShares(days))
 
     type PrimaryTab = 'languages' | 'contributors'
     type LanguageSubMode = 'all' | 'prod-vs-test' | 'languages-only'
@@ -51,10 +62,16 @@
     let hoverStripDate = $state('')
     let hoverStripTotal = $state(0)
     let isHovering = $state(false)
+    let hoverIndex = $state(0)
+    let stripHeight = $state(0)
+    /** Kept while hovering, so a day with shorter numbers doesn't pull the chart up */
+    let idleStripHeight = $state(0)
+    $effect(() => {
+        if (!isHovering) idleStripHeight = stripHeight
+    })
     let idleStripItems = $state<StripItem[]>([])
     let idleStripDate = $state('')
     let idleStripTotal = $state(0)
-    let touchTimeout: ReturnType<typeof setTimeout> | undefined
 
     /** Format a number with thin-space thousands separator */
     const formatStripNumber = (n: number): string => n.toLocaleString('en').replace(/,/g, '\u2009')
@@ -116,6 +133,7 @@
         }
         isHovering = true
         hoverStripDate = tooltip.title?.[0] ?? ''
+        hoverIndex = tooltip.dataPoints[0]?.dataIndex ?? hoverIndex
 
         const items: StripItem[] = []
         let total = 0
@@ -137,16 +155,88 @@
         hoverStripTotal = total
     }
 
-    const handleTouchEnd = () => {
-        if (touchTimeout) clearTimeout(touchTimeout)
-        touchTimeout = setTimeout(() => {
-            isHovering = false
-            if (chart) {
-                ;(chart as unknown as Record<string, unknown>).__crosshairX = undefined
-                chart.draw()
-            }
-        }, 1500)
+    let cardEl: HTMLDivElement | undefined = $state()
+
+    const setCrosshair = (x: number | undefined) => {
+        if (!chart) return
+        ;(chart as unknown as Record<string, unknown>).__crosshairX = x
+        chart.draw()
     }
+
+    /** The day's position on the time axis. The scale parses dates as local time, so `new Date` would be off by hours. */
+    const getDayTime = (chartInstance: ChartType, day: DayStats): number =>
+        Number(chartInstance.scales.x.parse(day.date))
+
+    /** Point the crosshair, the strip, and the "Other" breakdown at one day */
+    const selectDay = (index: number) => {
+        if (!chart) return
+        const day = days[index]
+        const { items, total } = computeStripFromDatasets(chart.data.datasets as ChartDataset<'line'>[], index)
+        hoverStripItems = items
+        hoverStripDate = day.date
+        hoverStripTotal = total
+        hoverIndex = index
+        isHovering = true
+        setCrosshair(chart.scales.x.getPixelForValue(getDayTime(chart, day)))
+    }
+
+    const clearSelection = () => {
+        isHovering = false
+        setCrosshair(undefined)
+    }
+
+    const activeIndex = $derived(isHovering && hoverIndex < days.length ? hoverIndex : days.length - 1)
+
+    /** Arrow keys move along the days, staying inside the zoomed range */
+    const handlePlotKeyDown = (event: KeyboardEvent) => {
+        if (!chart || days.length === 0) return
+        if (event.key === 'Escape') {
+            clearSelection()
+            return
+        }
+        const currentChart = chart
+        const { min, max } = currentChart.scales.x
+        const isInView = (day: DayStats) => {
+            const time = getDayTime(currentChart, day)
+            return time >= min && time <= max
+        }
+        const first = days.findIndex(isInView)
+        const last = days.findLastIndex(isInView)
+        if (first === -1) return
+        const keyToIndexMap: Record<string, number> = {
+            ArrowLeft: activeIndex - 1,
+            ArrowDown: activeIndex - 1,
+            ArrowRight: activeIndex + 1,
+            ArrowUp: activeIndex + 1,
+            PageDown: activeIndex - 30,
+            PageUp: activeIndex + 30,
+            Home: first,
+            End: last,
+        }
+        const target = keyToIndexMap[event.key]
+        if (target === undefined || event.ctrlKey || event.metaKey || event.altKey) return
+        event.preventDefault()
+        selectDay(Math.min(last, Math.max(first, target)))
+    }
+
+    // A tapped day stays selected, so there's time to read the breakdown. Tapping the page outside the chart clears it.
+    $effect(() => {
+        const handlePointerDown = (event: PointerEvent) => {
+            if (event.pointerType !== 'touch' || !isHovering) return
+            if (!cardEl?.contains(event.target as Node)) clearSelection()
+        }
+        document.addEventListener('pointerdown', handlePointerDown)
+        return () => document.removeEventListener('pointerdown', handlePointerDown)
+    })
+
+    const otherMeasure = $derived(velocityEnabled ? 'activity' : 'lines')
+    const showOtherBreakdown = $derived(
+        days.length > 0 &&
+            primaryTab === 'languages' &&
+            languageSubMode !== 'prod-vs-test' &&
+            bands.rest.length > 0 &&
+            (!velocityEnabled || days[0].languageAdded !== undefined),
+    )
 
     // Track theme so the chart re-reads CSS variables on light/dark switch
     let isDark = $state(browser && document.documentElement.classList.contains('dark'))
@@ -157,6 +247,15 @@
         })
         observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
         return () => observer.disconnect()
+    })
+
+    let isNarrow = $state(false)
+    $effect(() => {
+        const query = matchMedia('(max-width: 639px)')
+        const update = () => (isNarrow = query.matches)
+        update()
+        query.addEventListener('change', update)
+        return () => query.removeEventListener('change', update)
     })
 
     // Dynamic import to avoid SSR issues with hammerjs
@@ -198,13 +297,6 @@
         chartReady = true
     }
 
-    const languageNameMap = $derived.by(() => {
-        const entries: [string, string][] = getLanguages().map((lang) => [lang.id, lang.name])
-        return Object.fromEntries(entries) as Record<string, string>
-    })
-
-    const langName = (id: string): string => languageNameMap[id] ?? id
-
     /** Read a CSS custom property from :root */
     const getCssVar = (name: string): string => {
         return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
@@ -213,31 +305,9 @@
     const getChartColor = (index: number): string => getCssVar(`--chart-${index + 1}`)
     const getChartTint = (index: number): string => getCssVar(`--chart-${index + 1}-tint`)
 
-    /** Determine which languages get their own layer (>= 5% of total at latest point) */
-    const computeVisibleLanguages = (daysList: DayStats[], allLangs: string[]): { shown: string[]; other: boolean } => {
-        if (daysList.length === 0) return { shown: [], other: false }
-        const last = daysList[daysList.length - 1]
-        const totalAtEnd = last.total || 1
-
-        const shown: string[] = []
-        let hasOther = false
-
-        for (const langId of allLangs) {
-            const lc = last.languages[langId]
-            if (!lc || lc.total <= 0) continue
-            if (lc.total / totalAtEnd >= 0.05) {
-                shown.push(langId)
-            } else {
-                hasOther = true
-            }
-        }
-
-        return { shown, other: hasOther }
-    }
-
-    /** Whether a language's test layer should be shown separately (>= 10% of that language) */
+    /** Whether to split off a test layer: the language is >= 5% of the chart, and its tests >= 10% of the language */
     const shouldSplitTestLayer = (daysList: DayStats[], langId: string): boolean => {
-        if (daysList.length === 0) return false
+        if (daysList.length === 0 || (peakShares.get(langId) ?? 0) < 0.05) return false
         const last = daysList[daysList.length - 1]
         const lc = last.languages[langId]
         if (!lc || lc.prod === undefined || lc.test === undefined) return false
@@ -332,7 +402,7 @@
     const buildDatasets = (
         daysList: DayStats[],
         shown: string[],
-        hasOther: boolean,
+        rest: string[],
         mode: LanguageSubMode,
     ): ChartDataset<'line'>[] => {
         const datasets: ChartDataset<'line'>[] = []
@@ -433,15 +503,8 @@
             }
         })
 
-        if (hasOther) {
-            const shownSet = new Set(shown)
-            const otherData = daysList.map((d) => {
-                let sum = 0
-                for (const [id, lc] of Object.entries(d.languages)) {
-                    if (!shownSet.has(id)) sum += lc.total
-                }
-                return sum
-            })
+        if (rest.length > 0) {
+            const otherData = daysList.map((d) => sumLanguageLines(d, rest))
             datasets.push({
                 label: 'Other',
                 data: otherData,
@@ -533,7 +596,7 @@
             }
 
             // 'all' and 'languages-only' modes
-            const { shown, other: hasOther } = computeVisibleLanguages(daysList, detectedLanguages)
+            const { own: shown, rest } = bands
             const datasets: ChartDataset<'line'>[] = []
 
             for (let i = 0; i < shown.length; i++) {
@@ -581,11 +644,7 @@
                         pointHitRadius: 6,
                     })
                 } else {
-                    const rawActivity = daysList.map((d) => {
-                        const added = d.languageAdded?.[langId] ?? 0
-                        const removed = d.languageRemoved?.[langId] ?? 0
-                        return Math.max(added, removed)
-                    })
+                    const rawActivity = daysList.map((d) => getLanguageActivity(d, langId))
                     datasets.push({
                         label: langName(langId),
                         data: rawActivity,
@@ -600,19 +659,8 @@
                 }
             }
 
-            if (hasOther) {
-                const shownSet = new Set(shown)
-                const rawActivity = daysList.map((d) => {
-                    let addedSum = 0
-                    let removedSum = 0
-                    for (const [id, val] of Object.entries(d.languageAdded ?? {})) {
-                        if (!shownSet.has(id)) addedSum += val
-                    }
-                    for (const [id, val] of Object.entries(d.languageRemoved ?? {})) {
-                        if (!shownSet.has(id)) removedSum += val
-                    }
-                    return Math.max(addedSum, removedSum)
-                })
+            if (rest.length > 0) {
+                const rawActivity = daysList.map((d) => rest.reduce((sum, id) => sum + getLanguageActivity(d, id), 0))
                 datasets.push({
                     label: 'Other',
                     data: rawActivity,
@@ -668,7 +716,7 @@
                 return Math.max(addedSum, removedSum)
             })
             datasets.push({
-                label: 'Other',
+                label: 'Other contributors',
                 data: rawActivity,
                 backgroundColor: getCssVar('--chart-other') + '80',
                 borderColor: getCssVar('--chart-other'),
@@ -747,7 +795,7 @@
                 return Math.max(0, sum)
             })
             datasets.push({
-                label: 'Other',
+                label: 'Other contributors',
                 data: otherData,
                 backgroundColor: getBackground(getCssVar('--chart-other') + '80', dsIndex),
                 borderColor: getCssVar('--chart-other'),
@@ -762,16 +810,8 @@
         return datasets
     }
 
-    /** Scales chart top padding with canvas width so the overlay strip rarely covers data. */
-    const responsivePaddingPlugin = {
-        id: 'responsivePadding',
-        beforeLayout(chart: ChartType) {
-            const w = chart.width
-            // 68px at 768px+, linearly increasing to ~112px at 320px. Includes two rows of era marker labels.
-            const top = w >= 768 ? 68 : Math.round(68 + ((768 - w) / (768 - 320)) * 44)
-            chart.options.layout = { padding: { top } }
-        },
-    }
+    /** Room for two rows of era marker labels */
+    const chartTopPadding = 32
 
     const buildConfig = (
         daysList: DayStats[],
@@ -797,11 +837,10 @@
         return {
             type: 'line',
             data: { labels, datasets },
-            plugins: [responsivePaddingPlugin],
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
-                layout: { padding: { top: 68 } }, // overridden by responsivePadding plugin
+                layout: { padding: { top: chartTopPadding } },
                 animation: reducedMotion ? false : { duration: 400 },
                 interaction: {
                     mode: 'index',
@@ -814,7 +853,7 @@
                         grid: { color: getCssVar('--color-border-strong') + '55' },
                         ticks: {
                             color: getCssVar('--color-foreground-tertiary'),
-                            maxTicksLimit: 12,
+                            maxTicksLimit: isNarrow ? 5 : 12,
                             font: { family: getCssVar('--font-mono').split(',')[0].replace(/'/g, ''), size: 12 },
                         },
                         border: { color: getCssVar('--color-border') },
@@ -848,6 +887,7 @@
                         external: handleExternalTooltip,
                     },
                     legend: {
+                        display: !isNarrow,
                         position: 'bottom',
                         labels: {
                             color: getCssVar('--color-foreground-secondary'),
@@ -894,7 +934,7 @@
                 : last.total >= 1_000
                   ? `${(last.total / 1_000).toFixed(0)} thousand`
                   : String(last.total)
-        const langCount = detectedLanguages.length
+        const langCount = detectedLanguages.filter((id) => id !== unrecognizedLanguageId).length
         return `Stacked area chart showing ${totalLines} lines of code across ${langCount} languages from ${first.date} to ${last.date}`
     })
 
@@ -909,10 +949,7 @@
             ? buildVelocityDatasets(days, primaryTab, languageSubMode, contributorSubMode)
             : primaryTab === 'contributors'
               ? buildContributorDatasets(days, contributorSubMode)
-              : (() => {
-                    const { shown, other: hasOther } = computeVisibleLanguages(days, detectedLanguages)
-                    return buildDatasets(days, shown, hasOther, languageSubMode)
-                })()
+              : buildDatasets(days, bands.own, bands.rest, languageSubMode)
         const isStackedVelocity = isVelocity && days[0]?.languageAdded !== undefined
         const config = buildConfig(days, datasets, isVelocity, isStackedVelocity)
 
@@ -925,6 +962,10 @@
         } else {
             chart = new ChartConstructor(canvasEl, config)
         }
+
+        // The selected day's numbers belong to the previous view
+        isHovering = false
+        ;(chart as unknown as Record<string, unknown>).__crosshairX = undefined
 
         // Compute idle strip from the plain datasets array (not the proxied chart)
         const lastIdx = days.length - 1
@@ -939,32 +980,12 @@
     // External highlight (e.g. hovering the "Peak day" stat card)
     $effect(() => {
         if (!chart || days.length === 0) return
-        const rec = chart as unknown as Record<string, unknown>
-
         if (!highlightDate) {
-            // Clear highlight — revert to idle
-            rec.__crosshairX = undefined
-            isHovering = false
-            chart.draw()
+            clearSelection()
             return
         }
-
         const dataIndex = days.findIndex((d) => d.date === highlightDate)
-        if (dataIndex < 0) return
-
-        // Position crosshair at the date's x-pixel
-        const xPixel = chart.scales.x.getPixelForValue(new Date(highlightDate).getTime())
-        rec.__crosshairX = xPixel
-
-        // Update strip with this date's data
-        const datasets = chart.data.datasets as ChartDataset<'line'>[]
-        const { items, total } = computeStripFromDatasets(datasets, dataIndex)
-        hoverStripItems = items
-        hoverStripDate = highlightDate
-        hoverStripTotal = total
-        isHovering = true
-
-        chart.draw()
+        if (dataIndex >= 0) selectDay(dataIndex)
     })
 
     // Clean up on component destroy
@@ -976,7 +997,7 @@
     })
 </script>
 
-<div class="strata-card overflow-hidden">
+<div class="strata-card overflow-hidden" bind:this={cardEl}>
     <!-- Row 1: Primary tabs + velocity toggle -->
     <div class="flex items-center border-b border-border">
         <div role="tablist" aria-label="Chart data source" class="flex">
@@ -1076,20 +1097,18 @@
         <button onclick={resetZoom} class="btn-ghost"> Reset zoom </button>
     </div>
 
-    <!-- Chart canvas + overlay strip -->
-    <div
-        class="relative h-[22.75rem] w-full p-4 sm:h-[24.75rem] lg:h-[28.75rem] xl:h-[32.75rem]"
-        role="img"
-        aria-label={ariaLabel}
-        ontouchend={handleTouchEnd}
-    >
+    <!-- The strip names each layer with its color and value, so on narrow screens it's also the legend -->
+    <div class="w-full p-4 pt-2">
         {#if activeStrip}
             <div
-                class="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2"
+                bind:offsetHeight={stripHeight}
+                class="mb-2 flex flex-wrap content-start items-center gap-x-3 gap-y-1"
                 role="status"
                 aria-live="polite"
                 aria-label="Chart data for {activeStrip.date}"
-                style="font-family: var(--font-mono); font-size: 0.75rem; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; background: color-mix(in srgb, var(--color-bg) 85%, transparent);"
+                style="font-family: var(--font-mono); font-size: 0.75rem; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; min-height: {isHovering
+                    ? idleStripHeight
+                    : 0}px;"
             >
                 <span
                     class="whitespace-nowrap font-medium"
@@ -1111,7 +1130,9 @@
                             {velocityEnabled ? formatDelta(item.value) : formatStripNumber(item.value)}
                         </span>
                         {#if !velocityEnabled}
-                            <span class="hidden sm:inline text-foreground-tertiary">({item.pct}%)</span>
+                            <span class="hidden sm:inline text-foreground-tertiary">
+                                ({item.pct === 0 && item.value > 0 ? '<1' : item.pct}%)
+                            </span>
                         {/if}
                     </span>
                 {/each}
@@ -1123,8 +1144,27 @@
                 {/if}
             </div>
         {/if}
-        <canvas bind:this={canvasEl}></canvas>
+        <!-- A slider over days, so the keyboard reaches everything that hovering shows -->
+        <div
+            class="relative h-72 w-full sm:h-[22rem] lg:h-[26rem] xl:h-[30rem]"
+            role="slider"
+            tabindex="0"
+            aria-label="{ariaLabel}. Use the arrow keys to pick a day."
+            aria-valuemin={0}
+            aria-valuemax={Math.max(0, days.length - 1)}
+            aria-valuenow={Math.max(0, activeIndex)}
+            aria-valuetext={days.length > 0
+                ? `${days[activeIndex].date}: ${days[activeIndex].total.toLocaleString('en')} lines`
+                : undefined}
+            onkeydown={handlePlotKeyDown}
+        >
+            <canvas bind:this={canvasEl}></canvas>
+        </div>
     </div>
+
+    {#if showOtherBreakdown}
+        <OtherBreakdown day={days[activeIndex]} rest={bands.rest} measure={otherMeasure} />
+    {/if}
 
     {#if live}
         <div class="border-t border-border px-4 py-2">

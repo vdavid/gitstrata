@@ -6,14 +6,27 @@ a Web Worker.
 ## Module overview
 
 - `types.ts` — Shared interfaces: LanguageDefinition, LanguageCount, DayStats (includes `authors` per day, optional
-  `contributors` map of per-author cumulative line counts, and optional velocity fields
-  `languageAdded`/`languageRemoved` /`contributorAdded`/`contributorRemoved` for per-day activity breakdown),
+  `contributors` map of per-author cumulative line counts, optional `unrecognized` breakdown, and optional velocity
+  fields `languageAdded`/`languageRemoved` /`contributorAdded`/`contributorRemoved` for per-day activity breakdown),
   AnalysisResult (includes `headCommit` for freshness checking, optional `totalContributors`, and the roll-on guards
   `mailmapOid` (root `.mailmap` blob OID, `''` when absent) and `engineVersion`), SharedCacheEntry, ProgressEvent
-- `languages.ts` — Language registry (~35 languages), extension mapping, test file/dir pattern matching, Rust and Zig
-  inline test detection. `.h` is C, or C++ when the CURRENT commit tree holds a `.cpp`/`.cc`/`.cxx` file
+- `languages.ts` — Language registry (~70 entries) and detection. `detectLanguageByPath` tries, in order: exact filename
+  (`Makefile`, `CMakeLists.txt`), extension, the name under a wrapper suffix (`config.h.in`, `.env.example`), then
+  filename patterns (`Dockerfile.dev`, `LICENSE-MIT`, any other dotfile is config). `detectLanguageByContent` reads the
+  shebang, only for files whose path says nothing. Whatever is left counts under `unrecognizedLanguageId` (`'other'`).
+  `.h` is C, or C++ when the CURRENT commit tree holds a `.cpp`/`.cc`/`.cxx` file
   (`resolveHeaderLanguage(treeHasCppSources)` returns one of two prebuilt maps). Languages can set `noTestSplit: true`
-  to skip prod/test breakdown (used for HTML, CSS, SQL, Shell, Svelte, Vue, Astro, Docs, Config).
+  to skip prod/test breakdown (HTML, CSS, SQL, Shell, Svelte, Docs, Config, build files, templates, and so on).
+    - Ambiguous extensions stay out on purpose: `.inc`, `.def`, `.d`, `.v`, `.l`, `.y` mean different things in
+      different repos, and a wrong name is worse than "Unrecognized files".
+    - Known misreads: `.ts` Qt translation files (Bitcoin) count as TypeScript, `.t` cram tests (Dune) as Perl.
+- `language-bands.ts` — The one place that decides what the chart, table, and CSV show by name (`computeLanguageBands`)
+  and what "Other" holds (`explainOther`). A language gets its own band when its PEAK line count is at least 1% of the
+  chart's highest total, up to eight bands. Unrecognized files never get a band: they're always part of "Other", so the
+  UI never shows two "others". A lone small language keeps its name instead of becoming an "Other" of one.
+    - Decision/Why: the rule used to be 5% of the last day. That hid 150k lines of Go in Cmdr's repo, and languages
+      rewritten away before the last day vanished from the chart's history altogether. Eight is where the palette stops
+      being easy to tell apart (`docs/visual-language.md`).
 - `url.ts` — Repo URL parsing and normalization (GitHub/GitLab/Bitbucket). Input accepts full URLs, `host/owner/repo`
   without a protocol (a leading `www.` is dropped), and `owner/repo` (GitHub). Page paths accept `/host/owner/repo` and
   `/owner/repo` (GitHub, exactly two segments); `+page.svelte` replaces a short path with the canonical one.
@@ -83,22 +96,24 @@ a Web Worker.
   `headRef` first. Gotcha/Why: `git.readCommit` takes an OID only, so passing a branch name used to throw inside the try
   and silently disable `.mailmap`.
 - `git/count.ts` — Line counting per commit tree, prod/test classification, blob dedup caching. Also exports `LruMap`, a
-  Map subclass with LRU eviction used to bound cache memory. Files with unrecognized extensions are counted under the
-  `'other'` bucket (with test-dir detection). Blob reads are parallelized with a concurrency limit of 8 using an inline
-  `createLimiter` utility (no external dependency). Both `countLinesForCommit` (full tree walk) and
+  Map subclass with LRU eviction used to bound cache memory. Unrecognized files are counted under `'other'` (with
+  test-dir detection), and `DayStats.unrecognized` keeps their top five extensions (or filenames) by lines.
+  Decision/Why: it's stored on every day, so it's capped; it adds 0.1–2.3% to a result (under 0.5% gzipped). Symlinks
+  are dropped at tree-read time: their blob is a path, not code. Blob reads are parallelized with a concurrency limit of
+  8 using an inline `createLimiter` utility (no external dependency). Both `countLinesForCommit` (full tree walk) and
   `countLinesForCommitIncremental` (diff-based) process files in parallel via `processFile`, then aggregate results
   sequentially. Supports diff-based incremental processing via `countLinesForCommitIncremental`, which uses custom tree
   traversal with `git.readTree` + an in-memory `treeCache` (`LruMap<treeOid, TreeEntry[]>`, 10K cap) to diff trees
   between consecutive commits. A shared `FileState` map tracks per-file OID, language, and line counts across commits.
-  Skip logic: `shouldSkip` filters individual files (lock files, minified output, protobuf/codegen, binary extensions)
-  and `shouldSkipDir` filters vendored directories (`vendor`, `node_modules`, `Pods`, `bower_components`, `__pycache__`)
-  at tree-walk time, avoiding recursion into entire subtrees. Both are exported for testing. `diffTreesDetailed`
-  recursively diffs two tree OIDs and returns a discriminated union of diff entries (added/modified/deleted) with path
-  and relevant OIDs. `countLinesForCommitIncremental` delegates to `diffTreesDetailed` internally.
-  `computeCommitContribution` (exported) computes per-language lines added/removed for a single commit vs its git parent
-  (not the previous commit in timestamp order), returning `languageAdded`, `languageRemoved`, and totals. It takes
-  `treeHasCppSources` for the commit being attributed and classifies BOTH diff sides with that `.h` mapping, so a C/C++
-  flip alone never shows up as activity.
+  Skip logic: `shouldSkip` filters individual files (lock files, minified output, protobuf/codegen, autotools
+  boilerplate, binary and text-based image extensions) and `shouldSkipDir` filters vendored directories (`vendor`,
+  `node_modules`, `Pods`, `bower_components`, `__pycache__`) at tree-walk time, avoiding recursion into entire subtrees.
+  Both are exported for testing. `diffTreesDetailed` recursively diffs two tree OIDs and returns a discriminated union
+  of diff entries (added/modified/deleted) with path and relevant OIDs. `countLinesForCommitIncremental` delegates to
+  `diffTreesDetailed` internally. `computeCommitContribution` (exported) computes per-language lines added/removed for a
+  single commit vs its git parent (not the previous commit in timestamp order), returning `languageAdded`,
+  `languageRemoved`, and totals. It takes `treeHasCppSources` for the commit being attributed and classifies BOTH diff
+  sides with that `.h` mapping, so a C/C++ flip alone never shows up as activity.
 - Classification is a pure function of each commit's tree (regression anchor: `tests/roll-on.test.ts` "C/C++ header
   classification"). `TreeLanguageState.cppSourceCount` counts `.cpp`/`.cc`/`.cxx` paths in the current tree: set by the
   full count, then kept in step with `fileStateMap` by the incremental diff (added +1, deleted −1). When the count
@@ -191,14 +206,25 @@ a Web Worker.
   stacked velocity, and `stacked: false` for monochrome fallback velocity. An "Era markers" toggle (persisted to
   localStorage under `gitstrata-era-markers`) controls the `eraMarkersPlugin`. Pattern fills are hidden when velocity is
   enabled or contributors tab is active.
+    - "Other" in the Languages tab is `bands.rest` from `language-bands.ts`; the Contributors tab says "Other
+      contributors". A test layer splits off only for languages that peak at 5%+ of the chart.
+    - Picking a day: hover, tap (stays until a tap outside the card), or arrow keys / PageUp / PageDown / Home / End on
+      the focused plot, which is a `role="slider"`. `selectDay` moves the crosshair, the strip, and the breakdown.
+      Escape goes back to the last day.
+    - The strip sits in the page flow above the canvas and doubles as the legend below 640px. Gotcha/Why: as an overlay
+      it covered the plot on phones, where it and the Chart.js legend left about 40px for the data.
+- `components/OtherBreakdown.svelte` — "What's in "Other"" panel under the chart for the selected day: the biggest seven
+  or eight languages, the rest as one line, and unrecognized files with their top extensions. Its height is reserved for
+  the fullest day, so moving along the chart doesn't shift the page. Open by default, remembered in localStorage
+  (`gitstrata-other-breakdown`). In velocity mode it shows lines changed, without extensions.
 - `components/chart-era-markers-plugin.ts` — Chart.js plugin that draws vertical dashed lines at AI-era milestones
   (Copilot GA '22, Agentic era '25, each Opus release from 4.5 on). Only renders markers within the repo's date range.
   Reads CSS variables for colors and font.
 - `components/era-markers.ts` — The marker list and the pure label layout (`layoutEraMarkerLabels`), tested in
   `tests/era-markers.test.ts`. Labels that would collide go to a second row or nudge left a little, then the closest
   Opus releases merge into a range ("Opus 4.6–4.8"), and a label is left out only when neither helps. Zooming in splits
-  ranges again. The `responsivePadding` plugin in `ResultsChart.svelte` reserves the height for both rows. To add an
-  Opus release, take the date from Anthropic's release notes (linked in the file) and extend the list in the test.
+  ranges again. `chartTopPadding` in `ResultsChart.svelte` reserves the height for both rows. To add an Opus release,
+  take the date from Anthropic's release notes (linked in the file) and extend the list in the test.
 - `components/ResultsSummary.svelte` — 6 summary stat cards: Total lines, Prod/test split, Average growth, Age, Peak
   day, Contributors. The Age card includes a "last active" line that appears when the last meaningful code change (>10
   non-meta lines delta) differs from the last commit date by >30 days. The Contributors card aggregates unique authors

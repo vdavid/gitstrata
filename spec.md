@@ -147,9 +147,13 @@ repo actually contains — there is no hardcoded list of chart layers.
 **Display-time filtering:**
 
 - Sort languages by their line count at the latest data point (descending)
-- Show each language that accounts for **≥5% of total lines** as its own layer
-- Group all remaining languages into an **"Other"** layer
-- Languages with **0 lines** never appear — not in the chart, not in the legend, not as toggle options
+- Show each language whose peak reaches **≥1% of the chart's highest total** as its own layer, up to **eight**. Going by
+  the peak keeps languages visible that were big once and have been rewritten since
+- Group the rest into an **"Other"** layer, together with files we don't recognize. There's only ever one "Other"
+- If "Other" would hold a single language, show that language by name
+- A "What's in "Other"" panel under the chart lists its languages with lines and percentages for the hovered, tapped, or
+  keyboard-selected day, plus the biggest extensions among unrecognized files
+- Languages with **0 lines** throughout never appear — not in the chart, not in the legend, not as toggle options
 - For languages that have prod/test separation: if test lines are **<10% of that language's total**, merge them (don't
   show a separate test layer). Otherwise, show two layers: "Python (prod)" and "Python (test)"
 
@@ -193,7 +197,7 @@ view modes.
 
 A sortable table with one row per date and dynamic columns based on detected languages (matching the chart layers). Show
 a "Copy CSV" button and a "Download CSV" button. CSV columns: `date`, then one column per displayed language (using the
-same ≥5% threshold), then `other`, then `total`.
+same rule), then `Other`, then `total`.
 
 #### Share
 
@@ -203,8 +207,8 @@ the landing page, starts analyzing immediately, and shows results (or cached res
 ## Language registry
 
 All language support is defined in a single `languages.ts` file. Each entry declares how to recognize and categorize
-files for that language. The app ships with definitions for the **top ~35 languages** — no code changes are needed to
-support a new language, just add an entry to the registry.
+files for that language. The app ships with definitions for the **top ~70 languages and file kinds** — no code changes
+are needed to support a new language, just add an entry to the registry.
 
 ```ts
 interface LanguageDefinition {
@@ -214,6 +218,10 @@ interface LanguageDefinition {
     name: string
     /** File extensions including the dot (e.g. ['.py', '.pyw']) */
     extensions: string[]
+    /** Optional: exact filenames, which win over extensions (e.g. ['Makefile']) */
+    filenames?: string[]
+    /** Optional: shebang commands without version suffix (e.g. ['python']) */
+    interpreters?: string[]
     /**
      * Optional: filename patterns that identify test files for this language.
      * Glob-style patterns matched against the basename.
@@ -279,6 +287,12 @@ interface LanguageDefinition {
 | Docs        | `.md`, `.mdx`, `.rst`, `.txt`, `.adoc`            | — (meta category)                              |
 | Config/Data | `.json`, `.yaml`, `.yml`, `.toml`, `.xml`, `.ini` | — (meta category)                              |
 
+The registry also covers, among others: Terraform/HCL, Solidity, Emacs Lisp, Vim script, Tcl, Nix, assembly, shaders/GPU
+code, Protobuf, GraphQL, templates, build files (`Makefile`, `Dockerfile`, CMake), translations (`.po`, `.resx`), and
+test snapshots. `src/lib/languages.ts` has the full list.
+
+**Files without a telling extension:** match by filename first (`Makefile`, `LICENSE`, dotfiles), then by shebang.
+
 **Ambiguity handling:** `.h` is assigned to C by default. If the repo contains any `.cpp`/`.cc`/`.cxx` files, reassign
 all `.h` files to C++ instead (check once at the start of processing each commit's tree).
 
@@ -303,6 +317,7 @@ interface DayStats {
     date: string // 'YYYY-MM-DD'
     total: number // Sum of all languages
     languages: Record<string, LanguageCount> // Keyed by language id (e.g. 'python', 'rust')
+    unrecognized?: Record<string, number> // Top unrecognized extensions or filenames by lines
     comments: string[] // Commit messages for this day
     authors: string[] // Unique "Name <email>" identifiers for this day
 }
@@ -384,7 +399,8 @@ For each day (in chronological order — important for live chart preview):
         3. Else if any path segment matches `testDirPatterns` (or the global defaults), classify all lines as test
         4. Otherwise, classify all lines as prod
     - Accumulate into `DayStats.languages[languageId]`
-    - Files whose extension matches no registry entry go into the `"other"` bucket
+    - Files that match no registry entry by name, extension, or shebang go into the `"other"` bucket, and
+      `DayStats.unrecognized` keeps their top five extensions (or filenames) by lines
 3. Send a `day-result` progress event to the main thread so the chart updates live
 
 ### Step 3: Fill date gaps
@@ -594,7 +610,7 @@ For local dev, `PUBLIC_CORS_PROXY_URL` defaults to `https://cors.isomorphic-git.
 - [ ] Build `RepoInput.svelte` with validation, Enter-to-submit, example repo links
 - [ ] Build `PipelineProgress.svelte` with 3-step pipeline indicator, progress bar, detail line, cancel button
 - [ ] Build `ResultsChart.svelte`: Chart.js stacked area chart with dynamic language layers, legend, tooltips, zoom/pan
-- [ ] Implement display-time filtering: ≥5% languages shown individually, rest grouped as "Other"
+- [ ] Implement display-time filtering: ≥1% of peak (max eight) shown individually, rest grouped as "Other"
 - [ ] Implement prod/test merge: if test <10% of a language, don't show a separate test layer
 - [ ] Implement dynamic color assignment based on language rank by line count
 - [ ] Implement chart view toggles: "All", "Prod vs test", "Languages only"

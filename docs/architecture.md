@@ -6,20 +6,21 @@ High-level map of loc-counter's subsystems. Each row links to the colocated CLAU
 
 Details: [`src/lib/CLAUDE.md`](../src/lib/CLAUDE.md)
 
-| Module            | Purpose                                                                                                           |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `components/`     | Svelte UI — `ResultsChart`, `ResultsTable`, `ResultsSummary`, `PipelineProgress`, `RepoInput`, era-markers plugin |
-| `git/clone.ts`    | Clone/fetch via isomorphic-git + lightning-fs, abort support, staleness monitor                                   |
-| `git/history.ts`  | Commit log grouped by date, full DAG walk, `CompactOidSet` dedup                                                  |
-| `git/count.ts`    | Line counting per tree, prod/test classification, blob dedup, incremental tree diffing                            |
-| `git/mailmap.ts`  | `.mailmap` parsing and author normalization                                                                       |
-| `worker/`         | Web Worker entry point (Comlink) — orchestrates full and incremental analysis pipelines                           |
-| `types.ts`        | Shared interfaces (`LanguageCount`, `DayStats`, `AnalysisResult`, `ProgressEvent`, etc.)                          |
-| `languages.ts`    | Language registry (~35 languages), extension mapping, inline test detection                                       |
-| `cache.ts`        | IndexedDB results cache — LRU eviction, 500 MB limit, separate meta store                                         |
-| `server-cache.ts` | Shared server cache client (opt-in via `PUBLIC_SHARED_CACHE_URL`)                                                 |
-| `url.ts`          | Repo URL parsing and normalization (GitHub/GitLab/Bitbucket, owner/repo and protocol-less shorthands)             |
-| `recent-repos.ts` | Frecency ranking for the input's `recent:` row (localStorage visit log)                                           |
+| Module              | Purpose                                                                                                           |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `components/`       | Svelte UI — `ResultsChart`, `ResultsTable`, `ResultsSummary`, `PipelineProgress`, `RepoInput`, era-markers plugin |
+| `git/clone.ts`      | Clone/fetch via isomorphic-git + lightning-fs, abort support, staleness monitor                                   |
+| `git/history.ts`    | Commit log grouped by date, full DAG walk, `CompactOidSet` dedup                                                  |
+| `git/count.ts`      | Line counting per tree, prod/test classification, blob dedup, incremental tree diffing                            |
+| `git/mailmap.ts`    | `.mailmap` parsing and author normalization                                                                       |
+| `worker/`           | Web Worker entry point (Comlink) — orchestrates full and incremental analysis pipelines                           |
+| `types.ts`          | Shared interfaces (`LanguageCount`, `DayStats`, `AnalysisResult`, `ProgressEvent`, etc.)                          |
+| `languages.ts`      | Language registry (~70 entries), detection by filename, extension, and shebang, inline test detection             |
+| `language-bands.ts` | Which languages get their own band, and what "Other" holds                                                        |
+| `cache.ts`          | IndexedDB results cache — LRU eviction, 500 MB limit, separate meta store                                         |
+| `server-cache.ts`   | Shared server cache client (opt-in via `PUBLIC_SHARED_CACHE_URL`)                                                 |
+| `url.ts`            | Repo URL parsing and normalization (GitHub/GitLab/Bitbucket, owner/repo and protocol-less shorthands)             |
+| `recent-repos.ts`   | Frecency ranking for the input's `recent:` row (localStorage visit log)                                           |
 
 The SvelteKit app itself lives in `src/routes/` (single page) with global styles in `src/app.css` (Tailwind v4 + CSS
 custom properties).

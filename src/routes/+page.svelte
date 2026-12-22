@@ -994,11 +994,7 @@
                         {totalCommitCount === 1 ? 'commit' : 'commits'})
                     </summary>
                     <div class="mt-4">
-                        <ResultsTable
-                            days={commitDays}
-                            detectedLanguages={displayLanguages}
-                            repoUrl={result?.repoUrl}
-                        />
+                        <ResultsTable days={commitDays} repoUrl={result?.repoUrl} />
                     </div>
                 </details>
             {/if}

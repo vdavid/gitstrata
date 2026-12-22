@@ -38,22 +38,26 @@ layers or dark-mode fill).
 
 | Index | Name              | Light main | Dark main |
 | ----- | ----------------- | ---------- | --------- |
-| 1     | Deep ocean blue   | `#2e6b9e`  | `#5a9ece` |
-| 2     | Forest serpentine | `#4a8c5c`  | `#6ab87e` |
-| 3     | Sandstone amber   | `#c2781e`  | `#daa04e` |
-| 4     | Amethyst          | `#8b4e8b`  | `#b07eb0` |
-| 5     | Red clay          | `#b85433`  | `#da7a5a` |
-| 6     | Malachite teal    | `#2e8b8b`  | `#5abebe` |
-| 7     | Pyrite gold       | `#9e8b3e`  | `#c4b05a` |
-| 8     | Rhodonite         | `#a64560`  | `#d07088` |
-| 9     | Slate blue        | `#4a5e8b`  | `#7088c0` |
-| 10    | Jade              | `#3e8b6e`  | `#5abe90` |
-| 11    | Charoite          | `#7b5ea6`  | `#a088cc` |
-| 12    | Azurite           | `#2e7090`  | `#5a9ec0` |
-| other | Limestone         | `#b0a898`  | `#6b6358` |
+| 1     | Deep ocean blue   | `#4a90c8`  | `#5a9ece` |
+| 2     | Forest serpentine | `#5aaa70`  | `#6ab87e` |
+| 3     | Amethyst          | `#a868a8`  | `#b07eb0` |
+| 4     | Sandstone amber   | `#d4922e`  | `#daa04e` |
+| 5     | Rhodonite         | `#c85a78`  | `#d07088` |
+| 6     | Pyrite gold       | `#b8a44e`  | `#c4b05a` |
+| 7     | Malachite teal    | `#48b0b0`  | `#5abebe` |
+| 8     | Red clay          | `#d06a48`  | `#da7a5a` |
+| 9     | Slate blue        | `#6880b0`  | `#7088c0` |
+| 10    | Jade              | `#58b090`  | `#5abe90` |
+| 11    | Charoite          | `#9878c4`  | `#a088cc` |
+| 12    | Azurite           | `#4a98bc`  | `#5a9ec0` |
+| other | Limestone         | `#c4bab0`  | `#6b6358` |
 
-Chart colors are accessed via `--chart-N` (main) and `--chart-N-tint` (test/secondary fill). Languages with < 5% share
-at the latest data point are bucketed into "other."
+Chart colors are accessed via `--chart-N` (main) and `--chart-N-tint` (test/secondary fill). Languages use slots 1–8 at
+most, and everything smaller goes into "other" (rule: `src/lib/language-bands.ts`).
+
+The order of slots 1–8 matters: neighbors in the stack get neighboring slots. In this order every adjacent pair stays
+apart in both modes, for full color vision (OKLab ΔE ≥ 15) and for protanopia and deuteranopia (ΔE ≥ 11). Recheck all
+three before reordering or changing a color. Slots 9–12 are too close to 1, 2, and 4 to add to a languages chart.
 
 ## Typography
 

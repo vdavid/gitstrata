@@ -8,6 +8,7 @@
         { key: 'Tab', description: 'Navigate between elements' },
         { key: 'Enter / Space', description: 'Activate buttons and controls' },
         { key: 'Arrow keys', description: 'Navigate within control groups' },
+        { key: '← / →', description: 'Pick a day while the chart is focused' },
         { key: '?', description: 'Show this help dialog' },
     ]
 
