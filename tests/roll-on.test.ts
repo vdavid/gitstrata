@@ -309,3 +309,32 @@ describe('C/C++ header classification', () => {
         expect((await countAt(c2)).languages.cpp?.total).toBe(7)
     })
 })
+
+describe('same-second commits', () => {
+    let repo: Repo
+
+    afterEach(() => repo.cleanup())
+
+    it('rolls on to the same result as a full run when a later merge reaches them in another order', async () => {
+        repo = createRepo()
+        await repo.init()
+        const root = await repo.commit({ files: { 'a.ts': lines(1) }, date: '2024-01-01', parents: [] })
+        const authors = ['Ann', 'Bob', 'Cy', 'Dee']
+        const sides: string[] = []
+        for (const [i, author] of authors.entries()) {
+            const files = { 'a.ts': lines(1), [`${author}.ts`]: lines(i + 2) }
+            sides.push(await repo.commit({ files, date: '2024-01-02', parents: [root], author }))
+        }
+        const files = Object.fromEntries(authors.map((author, i) => [`${author}.ts`, lines(i + 2)]))
+        const c1 = await repo.commit({ files, date: '2024-01-04', parents: sides })
+        const cached = await analyzeLocalRepo(makeLocalRepo(repo, c1))
+        const c2 = await repo.commit({ files, date: '2024-01-06', parents: [...sides].reverse().concat(c1) })
+
+        const full = await analyzeLocalRepo(makeLocalRepo(repo, c2))
+        const events: ProgressEvent[] = []
+        const rolled = await rollOnAnalysis(makeLocalRepo(repo, c2, events), cached)
+        expect(withoutTimestamp(rolled)).toEqual(withoutTimestamp(full))
+        // Rolled on for real: 2024-01-05 and 2024-01-06
+        expect(countProcessedDays(events)).toBe(2)
+    })
+})

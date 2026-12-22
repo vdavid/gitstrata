@@ -10,7 +10,7 @@ Details: [`src/lib/CLAUDE.md`](../src/lib/CLAUDE.md)
 | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `components/`     | Svelte UI — `ResultsChart`, `ResultsTable`, `ResultsSummary`, `PipelineProgress`, `RepoInput`, era-markers plugin |
 | `git/clone.ts`    | Clone/fetch via isomorphic-git + lightning-fs, abort support, staleness monitor                                   |
-| `git/history.ts`  | Commit log grouped by date, batch fetching, `CompactOidSet` dedup                                                 |
+| `git/history.ts`  | Commit log grouped by date, full DAG walk, `CompactOidSet` dedup                                                  |
 | `git/count.ts`    | Line counting per tree, prod/test classification, blob dedup, incremental tree diffing                            |
 | `git/mailmap.ts`  | `.mailmap` parsing and author normalization                                                                       |
 | `worker/`         | Web Worker entry point (Comlink) — orchestrates full and incremental analysis pipelines                           |

@@ -59,14 +59,23 @@ a Web Worker.
   `analyze`/`analyzeIncremental`) into isomorphic-git's `onAuth`, which fires on a 401 and retries with Basic auth
   (`{ username: token, password: 'x-oauth-basic' }`) to clone private repos.
 - `git/history.ts` — Commit log grouped by date, consecutive date generation, gap filling. `CommitEntry` stores
-  per-commit metadata (hash, author, message, timestamp, parentOids). `DailyCommit` includes an `authors` field with
-  deduplicated `"Name <email>"` strings per day and a `commits: CommitEntry[]` array (sorted oldest-first) with every
-  commit that day. `getCommitsByDate` fetches commits in batches (via `git.log` with `depth` parameter) to bound peak
-  memory on large repos and accepts an optional `normalizeAuthor(name, email)` callback for mailmap normalization. A
-  `CompactOidSet` deduplicates commits across batches — stores OIDs as 20-byte binary values in a flat Uint8Array-backed
-  hash set (~4x smaller than `Set<string>` for 40-char hex OIDs). Supports `signal` for cancellation and `onProgress`
-  for reporting processed commit counts. `collectAncestorOids` shares the same batched walk and returns the
-  `CompactOidSet` of everything reachable from a ref (roll-on uses it to find new commits).
+  per-commit metadata (hash, author, message, timestamp, parentOids). `DailyCommit` holds the `commits` of one UTC
+  author date, plus their `messages`, deduplicated `authors` (`"Name <email>"`), and the last one's `hash`, all
+  oldest-first. `getCommitsByDate` accepts an optional `normalizeAuthor(name, email)` callback for mailmap
+  normalization.
+    - Walk: `walkHistory` visits every commit reachable from the ref once. It pops an OID off a frontier stack, reads
+      that one commit with `git.readCommit`, and pushes all its unseen parents. Memory stays bounded because only OIDs
+      are held: the frontier, and a `CompactOidSet` (20-byte binary values in a flat Uint8Array-backed hash set, ~4x
+      smaller than `Set<string>`). Every `batchSize` commits (5,000, injectable for tests) it reports `onProgress`,
+      yields a macrotask so the worker can receive a cancel, and checks `signal`. `collectAncestorOids` shares the walk
+      and returns the set (roll-on uses it to find new commits).
+    - Gotcha/Why: don't page through history with `git.log({ depth })`. It returns no frontier, so continuing from one
+      unvisited parent loses whatever is only reachable through the others (12,236 of 17,812 commits on Cmdr's repo),
+      and restarting from each frontier tip rereads shared ancestors. The walk ignores `.git/shallow`; our clones are
+      always full. Regression anchor: `tests/history-walk.test.ts`.
+    - Decision/Why: order within a day is by author timestamp, then parents before children (direct parent links among
+      the commits sharing that timestamp), then OID. It must not depend on the walk: roll-on keeps cached days that a
+      walk from an older head produced, and rebases often leave many commits in the same second.
 - `git/mailmap.ts` — Lightweight .mailmap parser supporting all 4 forms (name-only, email-only, both by email, both by
   name+email). Exports `parseMailmap(content)`, `createMailmapLookup(entries)` (returns normalized "Name <email>" with
   most-specific-form-wins priority), and `readMailmapFromRepo(fs, dir, headRef, gitCache?)` which reads `.mailmap` from
@@ -119,9 +128,9 @@ a Web Worker.
 
 - `FsClient` from isomorphic-git is the filesystem type (lightning-fs implements it)
 - isomorphic-git object cache: A shared `gitCache` object (`{}`) is created once per analysis run and passed via
-  `cache:` to every `git.log`, `git.readCommit`, `git.readTree`, and `git.readBlob` call. This lets isomorphic-git cache
-  parsed pack-file objects in memory, avoiding repeated IndexedDB reads. The `gitCache` operates at the low level (raw
-  git object reads), while our custom `treeCache` and `blobCache`/`contentCache` operate at higher levels (parsed tree
+  `cache:` to every `git.readCommit`, `git.readTree`, and `git.readBlob` call. This lets isomorphic-git cache parsed
+  pack-file objects in memory, avoiding repeated IndexedDB reads. The `gitCache` operates at the low level (raw git
+  object reads), while our custom `treeCache` and `blobCache`/`contentCache` operate at higher levels (parsed tree
   entries, line counts). All layers are complementary.
 - Blob dedup: `contentCache` (OID -> decoded UTF-8 content) avoids redundant reads within a single commit — cleared
   after each commit to bound memory. `blobCache` (`LruMap`, 100K cap, OID+path -> result) avoids redundant

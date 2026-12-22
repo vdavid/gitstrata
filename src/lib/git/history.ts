@@ -9,13 +9,13 @@ interface CommitEntry {
     parentOids: string[] // OIDs of parent commits (from commit.commit.parent)
 }
 
-/** A commit grouped by date, keeping the latest hash and all messages */
+/** All commits of one UTC author date. Every list is oldest-first, see `sortOldestFirst`. */
 export interface DailyCommit {
     date: string // YYYY-MM-DD
     hash: string // OID of the latest commit that day
     messages: string[]
     authors: string[] // Deduplicated "Name <email>" strings for this day
-    commits: CommitEntry[] // ALL commits this day, sorted oldest-first
+    commits: CommitEntry[] // ALL commits this day
 }
 
 // --- Compact OID dedup set ---
@@ -137,11 +137,16 @@ export class CompactOidSet {
     }
 }
 
-const commitBatchSize = 5000
+const defaultBatchSize = 5000
+
+/** Let queued tasks run. Reads served from memory only queue microtasks, which would hold back a cancel message. */
+const yieldToEventLoop = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 /**
- * Visit every commit reachable from `ref` exactly once, in batches to bound peak memory on large repos.
- * Returns the set of visited OIDs.
+ * Visit every commit reachable from `ref` exactly once, in no meaningful order. Returns the set of visited OIDs.
+ *
+ * Reads one commit at a time and keeps only OIDs for the open frontier, so peak memory stays bounded on large repos.
+ * Every `batchSize` commits, it reports progress, yields to the event loop, and checks for cancellation.
  */
 const walkHistory = async (options: {
     fs: FsClient
@@ -149,54 +154,36 @@ const walkHistory = async (options: {
     ref: string
     gitCache?: object
     signal?: AbortSignal
+    batchSize?: number
     onBatch?: (processedCommits: number) => void
     visit: (commit: ReadCommitResult) => void
 }): Promise<CompactOidSet> => {
-    const { fs, dir, ref, gitCache, signal, onBatch, visit } = options
+    const { fs, dir, ref, gitCache, signal, batchSize = defaultBatchSize, onBatch, visit } = options
+    if (signal?.aborted) throw new Error('Cancelled')
+
+    const headOid = await git.resolveRef({ fs, dir, ref })
+    // OIDs are marked as seen when queued, so each one enters the frontier once
     const seenOids = new CompactOidSet()
-    let currentRef: string = ref
+    seenOids.add(headOid)
+    const frontier = [headOid]
+    let visitedCount = 0
 
-    while (true) {
-        if (signal?.aborted) throw new Error('Cancelled')
-
-        const batch: ReadCommitResult[] = await git.log({
-            fs,
-            dir,
-            ref: currentRef,
-            depth: commitBatchSize,
-            cache: gitCache,
-        })
-
-        if (batch.length === 0) break
-
-        for (const commit of batch) {
-            if (seenOids.has(commit.oid)) continue
-            seenOids.add(commit.oid)
-            visit(commit)
+    for (let oid = frontier.pop(); oid !== undefined; oid = frontier.pop()) {
+        const commit = await git.readCommit({ fs, dir, oid, cache: gitCache })
+        visit(commit)
+        visitedCount++
+        for (const parentOid of commit.commit.parent) {
+            if (seenOids.add(parentOid)) frontier.push(parentOid)
         }
 
-        onBatch?.(seenOids.size)
-
-        // Stop if this batch was smaller than requested (end of history)
-        if (batch.length < commitBatchSize) break
-
-        // Find any unvisited parent to continue from. git.log does a full DAG
-        // traversal from the starting ref, so one entry point is enough — it will
-        // fan out and discover commits reachable from other frontier parents too.
-        let nextRef: string | undefined
-        for (const commit of batch) {
-            for (const parentOid of commit.commit.parent) {
-                if (!seenOids.has(parentOid)) {
-                    nextRef = parentOid
-                    break
-                }
-            }
-            if (nextRef) break
+        if (visitedCount % batchSize === 0) {
+            onBatch?.(visitedCount)
+            await yieldToEventLoop()
+            if (signal?.aborted) throw new Error('Cancelled')
         }
-        if (!nextRef) break
-        currentRef = nextRef
     }
 
+    if (visitedCount % batchSize !== 0) onBatch?.(visitedCount)
     return seenOids
 }
 
@@ -207,73 +194,95 @@ export const collectAncestorOids = (options: {
     ref: string
     gitCache?: object
     signal?: AbortSignal
+    batchSize?: number
 }): Promise<CompactOidSet> => walkHistory({ ...options, visit: () => {} })
 
+/** Order commits that share a timestamp: parents before children, and by OID where ancestry doesn't decide. */
+const orderByAncestry = (commits: CommitEntry[]): CommitEntry[] => {
+    const byOid = [...commits].sort((a, b) => (a.hash < b.hash ? -1 : 1))
+    const pending = new Map(byOid.map((commit) => [commit.hash, commit]))
+    const ordered: CommitEntry[] = []
+    for (const start of byOid) {
+        if (!pending.has(start.hash)) continue
+        // Explicit stack: an imported repo can have thousands of commits in one second
+        const stack = [start]
+        while (stack.length > 0) {
+            const commit = stack[stack.length - 1]
+            const parentOid = commit.parentOids.find((oid) => pending.has(oid))
+            const parent = parentOid === undefined ? undefined : pending.get(parentOid)
+            if (parent) {
+                stack.push(parent)
+            } else {
+                stack.pop()
+                pending.delete(commit.hash)
+                ordered.push(commit)
+            }
+        }
+    }
+    return ordered
+}
+
 /**
- * Get the commit log for a branch and group by date.
- * Returns entries in chronological order (oldest first).
- * Keeps the latest commit hash per day but collects all messages.
- *
- * Fetches commits in batches to bound peak memory on large repos.
+ * Sort oldest first. The order depends only on the commits themselves, never on the walk, so a day looks the same
+ * from every head that contains it. Roll-on relies on that to keep cached days.
  */
+const sortOldestFirst = (commits: CommitEntry[]): CommitEntry[] => {
+    const byTime = [...commits].sort((a, b) => a.timestamp - b.timestamp)
+    const sorted: CommitEntry[] = []
+    let start = 0
+    for (let end = 1; end <= byTime.length; end++) {
+        if (end < byTime.length && byTime[end].timestamp === byTime[start].timestamp) continue
+        for (const commit of orderByAncestry(byTime.slice(start, end))) sorted.push(commit)
+        start = end
+    }
+    return sorted
+}
+
+/** Get every commit reachable from `ref`, grouped by UTC author date, in chronological order (oldest first). */
 export const getCommitsByDate = async (options: {
     fs: FsClient
     dir: string
     ref: string
     gitCache?: object
     signal?: AbortSignal
+    batchSize?: number
     onProgress?: (processedCommits: number) => void
     normalizeAuthor?: (name: string, email: string) => string
 }): Promise<DailyCommit[]> => {
-    const { fs, dir, ref, gitCache, signal, onProgress } = options
-    const normalizeAuthor = options.normalizeAuthor ?? ((name: string, email: string) => `${name} <${email}>`)
-
-    const byDate = new Map<string, DailyCommit>()
-    const authorSets = new Map<string, Set<string>>()
+    const { onProgress, normalizeAuthor = (name: string, email: string) => `${name} <${email}>`, ...walk } = options
+    const dateToCommitsMap = new Map<string, CommitEntry[]>()
 
     await walkHistory({
-        fs,
-        dir,
-        ref,
-        gitCache,
-        signal,
+        ...walk,
         onBatch: onProgress,
-        visit: (commit) => {
-            const date = formatDate(commit.commit.author.timestamp)
-            const authorStr = normalizeAuthor(commit.commit.author.name, commit.commit.author.email)
-            const message = commit.commit.message.trim()
-            const timestamp = commit.commit.author.timestamp
-            const parentOids = commit.commit.parent
-            const entry: CommitEntry = { hash: commit.oid, author: authorStr, message, timestamp, parentOids }
-            const existing = byDate.get(date)
-            if (!existing) {
-                const authorSet = new Set<string>([authorStr])
-                authorSets.set(date, authorSet)
-                byDate.set(date, {
-                    date,
-                    hash: commit.oid,
-                    messages: [message],
-                    authors: [], // populated after the loop
-                    commits: [entry],
-                })
-            } else {
-                existing.messages.push(message)
-                existing.commits.push(entry)
-                const existingAuthors = authorSets.get(date)
-                if (existingAuthors) existingAuthors.add(authorStr)
+        visit: ({ oid, commit }) => {
+            const { name, email, timestamp } = commit.author
+            const entry: CommitEntry = {
+                hash: oid,
+                author: normalizeAuthor(name, email),
+                message: commit.message.trim(),
+                timestamp,
+                parentOids: commit.parent,
             }
+            const date = formatDate(timestamp)
+            const sameDay = dateToCommitsMap.get(date)
+            if (sameDay) sameDay.push(entry)
+            else dateToCommitsMap.set(date, [entry])
         },
     })
 
-    // Populate deduplicated authors from Sets and sort commits oldest-first
-    for (const [date, entry] of byDate) {
-        const authorSet = authorSets.get(date)
-        entry.authors = authorSet ? [...authorSet] : []
-        entry.commits.sort((a, b) => a.timestamp - b.timestamp)
-    }
-
-    // Sort chronologically (oldest first)
-    return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date))
+    return [...dateToCommitsMap]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([date, unsorted]) => {
+            const commits = sortOldestFirst(unsorted)
+            return {
+                date,
+                hash: commits[commits.length - 1].hash,
+                messages: commits.map((commit) => commit.message),
+                authors: [...new Set(commits.map((commit) => commit.author))],
+                commits,
+            }
+        })
 }
 
 /** Format a unix timestamp (seconds) to YYYY-MM-DD */
