@@ -3,11 +3,17 @@ import type { LanguageDefinition } from '../types'
 import type { DayStats, LanguageCount } from '../types'
 import {
     defaultTestDirPatterns,
+    detectLanguageByContent,
+    detectLanguageByPath,
+    getExtension,
     getLanguages,
     isCppSourceExtension,
+    isHeaderPath,
     isInTestDir,
     isTestFile,
     resolveHeaderLanguage,
+    toUnrecognizedKey,
+    unrecognizedLanguageId,
 } from '../languages'
 
 /**
@@ -72,25 +78,18 @@ const skipPatterns: readonly string[] = [
     // Lock/generated files
     'pnpm-lock.yaml',
     'package-lock.json',
-    'yarn.lock',
-    'Cargo.lock',
+    '*.lock',
+    '*.lockfile',
+    '.terraform.lock.hcl',
     'go.sum',
-    'Gemfile.lock',
-    'Pipfile.lock',
-    'poetry.lock',
-    'uv.lock',
-    'pdm.lock',
-    'composer.lock',
-    'pubspec.lock',
-    'Podfile.lock',
-    'mix.lock',
-    'flake.lock',
     'packages.lock.json',
-    'paket.lock',
-    'conan.lock',
-    'gradle.lockfile',
     'npm-shrinkwrap.json',
     'Package.resolved',
+    // Autotools boilerplate, copied verbatim into repos
+    'config.guess',
+    'config.sub',
+    'install-sh',
+    'ltmain.sh',
     // Minified output
     '*.min.js',
     '*.min.css',
@@ -148,6 +147,10 @@ const skipPatterns: readonly string[] = [
     '*.webp',
     '*.svg',
     '*.avif',
+    // Images stored as text
+    '*.eps',
+    '*.xpm',
+    '*.xbm',
 ]
 
 /** Vendored/generated directories to skip entirely during tree walks. */
@@ -197,13 +200,6 @@ export const countLines = (content: string): number => {
     return lines
 }
 
-const getExtension = (path: string): string => {
-    const base = path.split('/').pop() ?? path
-    const dotIdx = base.lastIndexOf('.')
-    if (dotIdx <= 0) return ''
-    return base.slice(dotIdx)
-}
-
 const getBasename = (path: string): string => {
     return path.split('/').pop() ?? path
 }
@@ -229,11 +225,9 @@ export interface TreeLanguageState {
     cppSourceCount: number
 }
 
-const isHeaderPath = (path: string): boolean => getExtension(path).toLowerCase() === '.h'
+const isCppSourcePath = (path: string): boolean => isCppSourceExtension(getExtension(path))
 
-const isCppSourcePath = (path: string): boolean => isCppSourceExtension(getExtension(path).toLowerCase())
-
-/** Keyed by language too: the same `.h` blob is C in one tree and C++ in another. */
+/** Keyed by the language its path implies too: the same `.h` blob is C in one tree and C++ in another. */
 const makeBlobCacheKey = (oid: string, filePath: string, languageId: string | undefined): string => {
     return `${oid}\0${filePath}\0${languageId ?? ''}`
 }
@@ -249,6 +243,8 @@ interface TreeEntry {
     type: string // 'blob' | 'tree' | 'commit'
 }
 
+const symlinkMode = '120000'
+
 const readTreeCached = async (
     fs: FsClient,
     dir: string,
@@ -259,7 +255,10 @@ const readTreeCached = async (
     const cached = treeCache.get(treeOid)
     if (cached) return cached
     const result = await git.readTree({ fs, dir, oid: treeOid, cache: gitCache })
-    const entries = result.tree.map((e) => ({ path: e.path, oid: e.oid, type: e.type }))
+    // A symlink's blob holds the target path, not lines of code
+    const entries = result.tree
+        .filter((e) => e.mode !== symlinkMode)
+        .map((e) => ({ path: e.path, oid: e.oid, type: e.type }))
     treeCache.set(treeOid, entries)
     return entries
 }
@@ -321,7 +320,7 @@ const buildLangsWithTestHeuristics = (): Set<string> => {
             .map((l) => l.id),
     )
     const result = new Set<string>()
-    result.add('other')
+    result.add(unrecognizedLanguageId)
     for (const lang of getLanguages()) {
         if (!noSplitIds.has(lang.id)) {
             result.add(lang.id)
@@ -332,19 +331,35 @@ const buildLangsWithTestHeuristics = (): Set<string> => {
 
 const langsWithTestHeuristics = buildLangsWithTestHeuristics()
 
+/** Stored on every day of every cached result, so keep it small. */
+const maxUnrecognizedKinds = 5
+
+/** The biggest kinds of unrecognized files. Ties sort by name, so the result doesn't depend on file order. */
+const pickTopUnrecognized = (keyToLinesMap: Map<string, number>): Record<string, number> =>
+    Object.fromEntries(
+        [...keyToLinesMap]
+            .sort(([keyA, a], [keyB, b]) => b - a || (keyA < keyB ? -1 : 1))
+            .slice(0, maxUnrecognizedKinds),
+    )
+
 const computeDayStatsFromFileState = (
-    fileStateMap: Map<string, FileState>,
+    fileStateMap: ReadonlyMap<string, FileState>,
     date: string,
     messages: string[],
 ): DayStats => {
     const languages: Record<string, LanguageCount> = {}
+    const unrecognized = new Map<string, number>()
     let total = 0
 
-    for (const [, state] of fileStateMap) {
+    for (const [path, state] of fileStateMap) {
         if (!state.languageId) continue
         if (state.lines === 0) continue
 
         const langId = state.languageId
+        if (langId === unrecognizedLanguageId) {
+            const key = toUnrecognizedKey(path)
+            unrecognized.set(key, (unrecognized.get(key) ?? 0) + state.lines)
+        }
         const hasSplit = langsWithTestHeuristics.has(langId)
         const existing = languages[langId]
 
@@ -370,7 +385,14 @@ const computeDayStatsFromFileState = (
         }
     }
 
-    return { date, total, languages, comments: messages, authors: [] }
+    return {
+        date,
+        total,
+        languages,
+        ...(unrecognized.size > 0 ? { unrecognized: pickTopUnrecognized(unrecognized) } : {}),
+        comments: messages,
+        authors: [],
+    }
 }
 
 /** Full tree walk; uses blob dedup caches to avoid redundant reads. */
@@ -411,48 +433,9 @@ export const countLinesForCommit = async (
         }),
     )
 
-    // Aggregate results sequentially
-    const languages: Record<string, LanguageCount> = {}
-    let total = 0
-
-    for (let i = 0; i < files.length; i++) {
-        const file = files[i]
-        const state = fileResults[i]
-
-        if (fileStateMap) {
-            fileStateMap.set(file.path, state)
-        }
-
-        if (!state.languageId || state.lines === 0) continue
-
-        const langId = state.languageId
-        const hasSplit = langsWithTestHeuristics.has(langId)
-
-        if (hasSplit) {
-            const prod = state.lines - state.testLines
-            const test = state.testLines
-            const lineTotal = prod + test
-            const existing = languages[langId]
-            if (existing) {
-                existing.total += lineTotal
-                if (existing.prod !== undefined) existing.prod += prod
-                if (existing.test !== undefined) existing.test += test
-            } else {
-                languages[langId] = { total: lineTotal, prod, test }
-            }
-            total += lineTotal
-        } else {
-            const existing = languages[langId]
-            if (existing) {
-                existing.total += state.lines
-            } else {
-                languages[langId] = { total: state.lines }
-            }
-            total += state.lines
-        }
-    }
-
-    return { date, total, languages, comments: messages, authors: [] }
+    const states = fileStateMap ?? new Map<string, FileState>()
+    files.forEach((file, i) => states.set(file.path, fileResults[i]))
+    return computeDayStatsFromFileState(states, date, messages)
 }
 
 const processFile = async (
@@ -469,10 +452,9 @@ const processFile = async (
         return { oid, languageId: undefined, lines: 0, testLines: 0 }
     }
 
-    const ext = getExtension(filePath).toLowerCase()
-    const lang = extensionMap.get(ext)
+    const langByPath = detectLanguageByPath(filePath, extensionMap)
 
-    const cacheKey = makeBlobCacheKey(oid, filePath, lang?.id)
+    const cacheKey = makeBlobCacheKey(oid, filePath, langByPath?.id)
     const cached = blobCache.get(cacheKey)
     if (cached) {
         return { oid, languageId: cached.languageId, lines: cached.lines, testLines: cached.testLines }
@@ -510,10 +492,12 @@ const processFile = async (
 
     const basename = getBasename(filePath)
 
+    const lang = langByPath ?? (content === undefined ? undefined : detectLanguageByContent(content))
+
     if (!lang) {
         const testLines = isInTestDir(filePath) ? lines : 0
-        blobCache.set(cacheKey, { lines, testLines, languageId: 'other' })
-        return { oid, languageId: 'other', lines, testLines }
+        blobCache.set(cacheKey, { lines, testLines, languageId: unrecognizedLanguageId })
+        return { oid, languageId: unrecognizedLanguageId, lines, testLines }
     }
 
     const langId = lang.id

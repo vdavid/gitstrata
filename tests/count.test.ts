@@ -61,6 +61,15 @@ describe('shouldSkip', () => {
         expect(shouldSkip('Package.resolved')).toBe(true)
     })
 
+    it('skips every other lock file, autotools boilerplate, and text-based images', () => {
+        expect(shouldSkip('bun.lock')).toBe(true)
+        expect(shouldSkip('android/buildscript-gradle.lockfile')).toBe(true)
+        expect(shouldSkip('.terraform.lock.hcl')).toBe(true)
+        expect(shouldSkip('build-aux/config.guess')).toBe(true)
+        expect(shouldSkip('images/pen.xpm')).toBe(true)
+        expect(shouldSkip('lock.ts')).toBe(false)
+    })
+
     it('skips minified files', () => {
         expect(shouldSkip('app.min.js')).toBe(true)
         expect(shouldSkip('styles.min.css')).toBe(true)

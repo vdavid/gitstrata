@@ -9,6 +9,11 @@ export interface DayStats {
     date: string // 'YYYY-MM-DD'
     total: number // Sum of all languages
     languages: Record<string, LanguageCount> // Keyed by language id
+    /**
+     * Where the unrecognized (`other`) lines come from: the biggest few extensions, or filenames when there's no
+     * extension, by line count at end of day. Undefined when there are none, and for old cached results.
+     */
+    unrecognized?: Record<string, number>
     comments: string[] // Commit messages for this day
     authors: string[] // Unique author identifiers for this day
     /** Per-author cumulative line count at end of day. Undefined for old cached results. */
@@ -74,6 +79,10 @@ export interface LanguageDefinition {
     id: string
     name: string
     extensions: string[]
+    /** Exact, case-sensitive filenames (`Makefile`). They win over extensions. */
+    filenames?: string[]
+    /** Shebang commands without version suffix (`python`, not `python3`) */
+    interpreters?: string[]
     testFilePatterns?: string[]
     testDirPatterns?: string[]
     countInlineTestLines?: (content: string) => number

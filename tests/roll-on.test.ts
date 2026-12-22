@@ -15,6 +15,9 @@ const toTimestamp = (date: string, hour = 12): number =>
 const lines = (count: number, prefix = 'line'): string =>
     Array.from({ length: count }, (_, i) => `${prefix} ${i}`).join('\n') + '\n'
 
+/** Files whose content starts with this get committed as symlinks. */
+const symlinkMarker = 'symlink:'
+
 /** A repo on node fs whose commits are built from in-memory snapshots, so branches and back-dated commits are easy. */
 const createRepo = () => {
     const dir = nodeFs.mkdtempSync(path.join(os.tmpdir(), 'roll-on-test-'))
@@ -27,7 +30,8 @@ const createRepo = () => {
             const [head, ...rest] = filePath.split('/')
             if (rest.length === 0) {
                 const oid = await git.writeBlob({ fs, dir, blob: new TextEncoder().encode(content) })
-                blobs.push({ mode: '100644', path: head, oid, type: 'blob' })
+                const mode = content.startsWith(symlinkMarker) ? '120000' : '100644'
+                blobs.push({ mode, path: head, oid, type: 'blob' })
             } else {
                 const sub = subdirs.get(head) ?? {}
                 sub[rest.join('/')] = content
@@ -307,6 +311,86 @@ describe('C/C++ header classification', () => {
         expect((await countAt(c1)).languages.c?.total).toBe(5)
         // Same `.h` blob and path, now next to a `.cpp`: the shared cache must not answer "C"
         expect((await countAt(c2)).languages.cpp?.total).toBe(7)
+    })
+})
+
+describe('unrecognized files', () => {
+    let repo: Repo
+
+    afterEach(() => repo.cleanup())
+
+    const findDay = (result: AnalysisResult, date: string) => result.days.find((day) => day.date === date)
+
+    it('breaks them down by extension or filename, biggest first, and keeps the top five', async () => {
+        repo = createRepo()
+        await repo.init()
+        const files: Files = {
+            'a.xyz': lines(9),
+            'b.XYZ': lines(1),
+            constructor: lines(8),
+            'c.q1': lines(4),
+            'd.q2': lines(3),
+            'e.q3': lines(2),
+            'f.q4': lines(1),
+            'g.ts': lines(5),
+        }
+        const c1 = await repo.commit({ files, date: '2024-01-01', parents: [] })
+        const day = findDay(await analyzeLocalRepo(makeLocalRepo(repo, c1)), '2024-01-01')
+
+        expect(day?.languages.other.total).toBe(28)
+        expect(Object.entries(day?.unrecognized ?? {})).toEqual([
+            ['.xyz', 10],
+            ['constructor', 8],
+            ['.q1', 4],
+            ['.q2', 3],
+            ['.q3', 2],
+        ])
+    })
+
+    it('counts scripts by shebang and leaves symlinks out', async () => {
+        repo = createRepo()
+        await repo.init()
+        const files: Files = { 'bin/run': '#!/bin/sh\necho hi\n', 'link.xyz': `${symlinkMarker}bin/run` }
+        const c1 = await repo.commit({ files, date: '2024-01-01', parents: [] })
+        const day = findDay(await analyzeLocalRepo(makeLocalRepo(repo, c1)), '2024-01-01')
+
+        expect(day?.languages).toEqual({ shell: { total: 2 } })
+        expect(day?.unrecognized).toBeUndefined()
+    })
+
+    it('rolls on to the same result as a full run when files change kind', async () => {
+        repo = createRepo()
+        await repo.init()
+        const c1Files: Files = {
+            'src/config.h.in': lines(3),
+            'src/a.c': lines(2),
+            'bin/run': '#!/bin/sh\n' + lines(4),
+            'bin/link': lines(2),
+            'data.xyz': lines(6),
+        }
+        const c1 = await repo.commit({ files: c1Files, date: '2024-01-01', parents: [] })
+        const c2Files = { ...c1Files, 'src/b.cpp': lines(4) }
+        const c2 = await repo.commit({ files: c2Files, date: '2024-01-03', parents: [c1] })
+        const cached = await analyzeLocalRepo(makeLocalRepo(repo, c2))
+
+        const c3Files: Files = {
+            'src/config.h.in': lines(3),
+            'src/a.c': lines(2),
+            'bin/run': '#!/usr/bin/env python3\n' + lines(5),
+            'bin/link': `${symlinkMarker}run`,
+            'data.xyz': lines(7),
+            'more.abc': lines(2),
+        }
+        const c3 = await repo.commit({ files: c3Files, date: '2024-01-06', parents: [c2] })
+        const full = await analyzeLocalRepo(makeLocalRepo(repo, c3))
+        const rolled = await rollOnAnalysis(makeLocalRepo(repo, c3), cached)
+
+        expect(findDay(full, '2024-01-04')?.unrecognized).toEqual({ '.xyz': 6, link: 2 })
+        const lastDay = findDay(full, '2024-01-06')
+        expect(lastDay?.unrecognized).toEqual({ '.xyz': 7, '.abc': 2 })
+        expect(lastDay?.languages.c.total).toBe(5)
+        expect(lastDay?.languages.python.total).toBe(6)
+        expect(withoutTimestamp(rolled)).toEqual(withoutTimestamp(full))
     })
 })
 

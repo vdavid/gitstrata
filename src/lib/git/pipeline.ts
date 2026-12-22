@@ -182,6 +182,7 @@ const processDays = async (params: {
                 date,
                 total: prevDay.total,
                 languages: Object.fromEntries(Object.entries(prevDay.languages).map(([k, v]) => [k, { ...v }])),
+                ...(prevDay.unrecognized ? { unrecognized: { ...prevDay.unrecognized } } : {}),
                 comments: ['-'],
                 authors: [],
                 contributors: prevDay.contributors ? { ...prevDay.contributors } : undefined,
