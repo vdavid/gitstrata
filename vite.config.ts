@@ -20,7 +20,7 @@ export default defineConfig({
     worker: { format: 'es', rollupOptions: { output: { sourcemap: true } } },
     // Vite 8 (Rolldown) no longer rewrites bare `global` to `globalThis` in worker bundles, breaking UMD polyfills like `fast-text-encoding` (pulled in by `lightning-fs`) that probe `typeof global`.
     define: { global: 'globalThis' },
-    // `isomorphic-git`'s `exports."."` only declares a CJS entry that imports Node's `crypto`. Force the ESM entry, which uses a pure-JS SHA-1 instead.
+    // Node resolves `isomorphic-git` to its CJS build (with `node:crypto`), browsers to the ESM one (pure-JS SHA-1). Pin the ESM entry everywhere so Vitest tests the build we ship.
     resolve: {
         alias: [
             {

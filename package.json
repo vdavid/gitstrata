@@ -44,7 +44,7 @@
         "vitest": "^5.0.5"
     },
     "dependencies": {
-        "@isomorphic-git/lightning-fs": "^4.10.3",
+        "@isomorphic-git/lightning-fs": "^4.10.5",
         "@logtape/logtape": "^2.4.1",
         "buffer": "^6.0.3",
         "chart.js": "^4.5.1",
@@ -53,7 +53,7 @@
         "comlink": "^4.4.2",
         "date-fns": "^4.4.0",
         "idb": "^8.0.4",
-        "isomorphic-git": "^1.44.3"
+        "isomorphic-git": "^1.45.14"
     },
     "engines": {
         "pnpm": ">=12"
