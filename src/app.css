@@ -415,6 +415,12 @@ body::before {
     transition: all var(--duration-fast) var(--ease-out-expo);
 }
 
+@media (max-width: 639px) {
+    .strata-chip {
+        padding-inline: 12px;
+    }
+}
+
 .strata-chip:hover {
     border-color: var(--color-border-strong);
     color: var(--color-foreground);

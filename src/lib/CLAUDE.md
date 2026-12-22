@@ -210,19 +210,19 @@ a Web Worker.
 ## Components
 
 - `components/ResultsChart.svelte` — Chart.js stacked area chart with a two-row toolbar. Row 1 has primary tabs
-  (Languages / Contributors) using `strata-tab` + a Velocity toggle chip. Row 2 has sub-mode chips that work in both
-  cumulative and velocity modes: Languages tab shows All / Prod vs test / Languages only; Contributors tab shows All
-  contributors / Top 10. A `buildContributorDatasets` function creates stacked areas per contributor (using the same
-  mineral color palette by rank), with `computeVisibleContributors` filtering by >= 5% of total (all-contributors mode)
-  or top 10. Contributor values are clamped to `Math.max(0, ...)`. The Contributors tab is disabled when
-  `DayStats.contributors` data is unavailable. Velocity mode (`buildVelocityDatasets`) respects language sub-modes:
-  "All" splits per-language velocity into prod/test layers (derived from consecutive cumulative values), "Prod vs test"
-  shows two aggregate stacks (Production/Test velocity), and "Languages only" shows per-language activity
-  (`Math.max(added, removed)`). When velocity fields (`languageAdded`, `languageRemoved`) are absent (old cached data),
-  it falls back to a monochrome daily change line dataset. The Y-axis uses `stacked: true` + `beginAtZero: true` for
-  stacked velocity, and `stacked: false` for monochrome fallback velocity. An "Era markers" toggle (persisted to
-  localStorage under `gitstrata-era-markers`) controls the `eraMarkersPlugin`. Pattern fills are hidden when velocity is
-  enabled or contributors tab is active.
+  (Languages / Contributors) using `strata-tab` + a Velocity toggle chip (in row 2 below 640px, where it doesn't fit).
+  Row 2 has sub-mode chips that work in both cumulative and velocity modes: Languages tab shows All / Prod vs test /
+  Languages only; Contributors tab shows All contributors / Top 10. A `buildContributorDatasets` function creates
+  stacked areas per contributor (using the same mineral color palette by rank), with `computeVisibleContributors`
+  filtering by >= 5% of total (all-contributors mode) or top 10. Contributor values are clamped to `Math.max(0, ...)`.
+  The Contributors tab is disabled when `DayStats.contributors` data is unavailable. Velocity mode
+  (`buildVelocityDatasets`) respects language sub-modes: "All" splits per-language velocity into prod/test layers
+  (derived from consecutive cumulative values), "Prod vs test" shows two aggregate stacks (Production/Test velocity),
+  and "Languages only" shows per-language activity (`Math.max(added, removed)`). When velocity fields (`languageAdded`,
+  `languageRemoved`) are absent (old cached data), it falls back to a monochrome daily change line dataset. The Y-axis
+  uses `stacked: true` + `beginAtZero: true` for stacked velocity, and `stacked: false` for monochrome fallback
+  velocity. An "Era markers" toggle (persisted to localStorage under `gitstrata-era-markers`) controls the
+  `eraMarkersPlugin`. Pattern fills are hidden when velocity is enabled or contributors tab is active.
     - "Other" in the Languages tab is `bands.rest` from `language-bands.ts`; the Contributors tab says "Other
       contributors". A test layer splits off only for languages that peak at 5%+ of the chart.
     - Picking a day: hover, tap (stays until a tap outside the card), or arrow keys / PageUp / PageDown / Home / End on
@@ -236,8 +236,10 @@ a Web Worker.
   (`gitstrata-other-breakdown`). In velocity mode it shows lines changed, without extensions.
 - `components/chart-era-markers-plugin.ts` — Chart.js plugin that draws vertical dashed lines at AI-era milestones
   (Copilot GA '22, Agentic era '25, each Opus release from 4.5 on). Only renders markers within the repo's date range.
-  Reads CSS variables for colors and font.
-- `components/era-markers.ts` — The marker list and the pure label layout (`layoutEraMarkerLabels`), tested in
+  Reads CSS variables for colors and font. Gotcha/Why: position markers with the scale's `parse` (local time). UTC
+  dropped a marker on the repo's last day in every time zone east of Greenwich.
+- `components/era-markers.ts` — The marker list, `getEraMarkersBetween` (feeds the plugin and the visually hidden list
+  that `ResultsChart.svelte` renders for screen readers), and the pure label layout (`layoutEraMarkerLabels`), tested in
   `tests/era-markers.test.ts`. Labels that would collide go to a second row or nudge left a little, then the closest
   Opus releases merge into a range ("Opus 4.6–4.8"), and a label is left out only when neither helps. Zooming in splits
   ranges again. `chartTopPadding` in `ResultsChart.svelte` reserves the height for both rows. To add an Opus release,

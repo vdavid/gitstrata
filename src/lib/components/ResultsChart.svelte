@@ -13,6 +13,7 @@
     import { areaLabelsPlugin } from './chart-area-labels-plugin'
     import { crosshairPlugin } from './chart-crosshair-plugin'
     import { eraMarkersPlugin } from './chart-era-markers-plugin'
+    import { getEraMarkersBetween } from './era-markers'
     import OtherBreakdown from './OtherBreakdown.svelte'
 
     interface Props {
@@ -920,6 +921,11 @@
         }
     }
 
+    /** The canvas is invisible to screen readers, so these also go into the page as text */
+    const shownEraMarkers = $derived(
+        showEraMarkers ? getEraMarkersBetween(days[0]?.date, days[days.length - 1]?.date) : [],
+    )
+
     const resetZoom = () => {
         chart?.resetZoom()
     }
@@ -997,6 +1003,12 @@
     })
 </script>
 
+{#snippet velocityToggle()}
+    <button onclick={() => (velocityEnabled = !velocityEnabled)} aria-pressed={velocityEnabled} class="strata-chip">
+        Velocity
+    </button>
+{/snippet}
+
 <div class="strata-card overflow-hidden" bind:this={cardEl}>
     <!-- Row 1: Primary tabs + velocity toggle -->
     <div class="flex items-center border-b border-border">
@@ -1020,15 +1032,7 @@
             </button>
         </div>
         <div class="flex-1"></div>
-        <div class="px-4">
-            <button
-                onclick={() => (velocityEnabled = !velocityEnabled)}
-                aria-pressed={velocityEnabled}
-                class="strata-chip"
-            >
-                Velocity
-            </button>
-        </div>
+        <div class="hidden px-4 sm:block">{@render velocityToggle()}</div>
     </div>
 
     <!-- Row 2: Sub-mode chips + utility toggles -->
@@ -1075,7 +1079,9 @@
                 Top 10
             </button>
         {/if}
-        <div class="flex-1"></div>
+        <div class="hidden flex-1 sm:block"></div>
+        <!-- Next to the tabs, it wouldn't fit on phones -->
+        <div class="sm:hidden">{@render velocityToggle()}</div>
         <button
             onclick={() => (showEraMarkers = !showEraMarkers)}
             aria-pressed={showEraMarkers}
@@ -1160,6 +1166,14 @@
         >
             <canvas bind:this={canvasEl}></canvas>
         </div>
+        <!-- Outside the slider, whose content assistive tech ignores -->
+        {#if shownEraMarkers.length > 0}
+            <ul class="sr-only" aria-label="Era markers on the chart">
+                {#each shownEraMarkers as marker (marker.date)}
+                    <li>{marker.ariaLabel}</li>
+                {/each}
+            </ul>
+        {/if}
     </div>
 
     {#if showOtherBreakdown}

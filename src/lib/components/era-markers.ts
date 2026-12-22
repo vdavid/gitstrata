@@ -1,6 +1,7 @@
 export interface EraMarker {
     date: string // YYYY-MM-DD
     label: string
+    /** Spelled out for screen readers, with the month instead of a position on the chart */
     ariaLabel: string
     /** Set on Opus releases, whose labels can merge into a range like "Opus 4.6–4.8" */
     opusVersion?: string
@@ -25,6 +26,10 @@ export const eraMarkers: EraMarker[] = [
     opusRelease('5.5', '2026-09-22', 'September 2026'),
     opusRelease('5.6', '2026-12-21', 'December 2026'),
 ]
+
+/** The markers within a repo's lifetime. Both dates are YYYY-MM-DD and inclusive. */
+export const getEraMarkersBetween = (firstDate: string | undefined, lastDate: string | undefined): EraMarker[] =>
+    firstDate && lastDate ? eraMarkers.filter(({ date }) => date >= firstDate && date <= lastDate) : []
 
 /** Rows of labels stacked above the chart area. `ResultsChart` reserves top padding for them. */
 const maxLabelRows = 2

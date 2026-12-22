@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { eraMarkers, layoutEraMarkerLabels, type EraMarker } from '../src/lib/components/era-markers'
+import {
+    eraMarkers,
+    getEraMarkersBetween,
+    layoutEraMarkerLabels,
+    type EraMarker,
+} from '../src/lib/components/era-markers'
 
 /** Matches the 10px mono label font closely enough: 6px per character */
 const measure = (text: string): number => text.length * 6
@@ -29,6 +34,21 @@ const expectReadable = (labels: ReturnType<typeof layout>, width: number) => {
         }
     }
 }
+
+describe('getEraMarkersBetween', () => {
+    const labels = (first: string | undefined, last: string | undefined) =>
+        getEraMarkersBetween(first, last).map((m) => m.label)
+
+    it('keeps the markers inside the range, including both ends', () => {
+        expect(labels('2025-11-24', '2026-04-16')).toEqual(['Opus 4.5', 'Opus 4.6', 'Opus 4.7'])
+        expect(labels('2025-11-25', '2026-04-15')).toEqual(['Opus 4.6'])
+    })
+
+    it('is empty for a repo without days or markers', () => {
+        expect(labels(undefined, undefined)).toEqual([])
+        expect(labels('2010-01-01', '2015-01-01')).toEqual([])
+    })
+})
 
 describe('eraMarkers', () => {
     it('has valid, unique, chronological dates and unique labels', () => {

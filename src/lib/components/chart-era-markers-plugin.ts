@@ -1,5 +1,5 @@
 import type { Chart, ChartType, Plugin } from 'chart.js'
-import { eraMarkers, layoutEraMarkerLabels } from './era-markers'
+import { getEraMarkersBetween, layoutEraMarkerLabels } from './era-markers'
 
 interface EraMarkersOptions {
     enabled?: boolean
@@ -15,6 +15,8 @@ declare module 'chart.js' {
 }
 
 const labelRowHeight = 12
+/** Clears the top tick label of the y-axis, which sticks out above the chart area */
+const labelBottomGap = 8
 
 const getCssVar = (name: string): string => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 
@@ -24,13 +26,6 @@ export const eraMarkersPlugin: Plugin<'line', EraMarkersOptions> = {
     afterDatasetsDraw(chart: Chart<'line'>, _args, options) {
         if (options?.enabled === false) return
 
-        const firstDate = options?.firstDate
-        const lastDate = options?.lastDate
-        if (!firstDate || !lastDate) return
-
-        const firstTime = new Date(firstDate).getTime()
-        const lastTime = new Date(lastDate).getTime()
-
         const ctx = chart.ctx
         const { top, left, right } = chart.chartArea
         if (!ctx) return
@@ -38,11 +33,10 @@ export const eraMarkersPlugin: Plugin<'line', EraMarkersOptions> = {
         const color = getCssVar('--color-foreground-tertiary')
         const fontFamily = getCssVar('--font-mono').split(',')[0].replace(/'/g, '')
 
-        const placed = eraMarkers.flatMap((marker) => {
-            const markerTime = new Date(marker.date).getTime()
-            if (markerTime < firstTime || markerTime > lastTime) return []
-
-            const x = chart.scales.x.getPixelForValue(markerTime)
+        const placed = getEraMarkersBetween(options?.firstDate, options?.lastDate).flatMap((marker) => {
+            // `parse` reads the date as local time like the scale does. With UTC, a marker on the repo's last day fell
+            // past the right edge anywhere east of Greenwich.
+            const x = chart.scales.x.getPixelForValue(Number(chart.scales.x.parse(marker.date)))
             // Skip if outside the visible chart area
             return x < left || x > right ? [] : [{ marker, x }]
         })
@@ -70,7 +64,7 @@ export const eraMarkersPlugin: Plugin<'line', EraMarkersOptions> = {
             right: chart.width,
         })
         for (const { text, x, row } of labels) {
-            ctx.fillText(text, x, top - 4 - row * labelRowHeight)
+            ctx.fillText(text, x, top - labelBottomGap - row * labelRowHeight)
         }
 
         ctx.restore()
