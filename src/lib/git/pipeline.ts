@@ -1,6 +1,7 @@
 import git, { type FsClient } from 'isomorphic-git'
-import type { AnalysisResult, DayStats, ProgressEvent } from '../types'
-import { collectAncestorOids, fillDateGaps, getCommitsByDate, type DailyCommit } from './history'
+import type { AnalysisResult, DayStats, ProgressEvent, TreeSize } from '../types'
+import { buildTimeline, collectAncestorOids, getCommitsByDate, type DailyCommit, type TimelineDay } from './history'
+import { computeDayToTipMap, readMainline, type MainlineCommit } from './mainline'
 import {
     computeCommitContribution,
     countLinesForCommit,
@@ -17,19 +18,11 @@ type ProgressCallback = (event: ProgressEvent) => void
 type BlobResult = { lines: number; testLines: number; languageId: string | undefined }
 type TreeEntry = { path: string; oid: string; type: string }
 
-/** Everything that carries over from one processed commit to the next. */
-interface ProcessingState {
-    prevCommitOid: string | undefined
-    prevDay: DayStats | undefined
-    fileStateMap: Map<string, FileState>
-    treeLanguage: TreeLanguageState
-    authorLineTotals: Map<string, number>
-}
-
 interface Caches {
     blobCache: Map<string, BlobResult>
     contentCache: Map<string, string>
     treeCache: Map<string, TreeEntry[]>
+    cppTreeCache: Map<string, boolean>
     gitCache: object
 }
 
@@ -37,167 +30,95 @@ const createCaches = (gitCache: object): Caches => ({
     blobCache: new LruMap<string, BlobResult>(100_000),
     contentCache: new Map<string, string>(), // Cleared per commit, no LRU needed
     treeCache: new LruMap<string, TreeEntry[]>(10_000),
+    cppTreeCache: new LruMap<string, boolean>(100_000),
     gitCache,
 })
 
-const createEmptyState = (): ProcessingState => ({
-    prevCommitOid: undefined,
-    prevDay: undefined,
-    fileStateMap: new Map(),
-    treeLanguage: { cppSourceCount: 0 },
-    authorLineTotals: new Map(),
-})
+/** Returns a function that counts a commit's tree by diffing it against the one it counted before. */
+const createTreeCounter = (repo: LocalRepo, caches: Caches) => {
+    const { fs, dir, signal } = repo
+    const fileStateMap = new Map<string, FileState>()
+    const treeLanguage: TreeLanguageState = { cppSourceCount: 0 }
+    let previous: { commitOid: string; size: TreeSize } | undefined
 
-/** The commit whose tree represents the day's end state (commits are sorted oldest-first). */
-const getLastCommitOfDay = (commit: DailyCommit): string => commit.commits.at(-1)?.hash ?? commit.hash
-
-const processDays = async (params: {
-    fs: FsClient
-    dir: string
-    dayEntries: Array<{ date: string; commit: DailyCommit | undefined }>
-    caches: Caches
-    state: ProcessingState
-    signal: AbortSignal
-    onProgress: ProgressCallback
-}): Promise<DayStats[]> => {
-    const { fs, dir, dayEntries, caches, state, signal, onProgress } = params
-    const { blobCache, contentCache, treeCache, gitCache } = caches
-    const { fileStateMap, treeLanguage, authorLineTotals } = state
-    const totalDays = dayEntries.length
-    const days: DayStats[] = []
-
-    const countCommit = async (commitOid: string, date: string, messages: string[]): Promise<DayStats> => {
-        const dayStats = state.prevCommitOid
+    return async (commitOid: string): Promise<TreeSize> => {
+        if (previous?.commitOid === commitOid) return previous.size
+        const options = { fs, dir, commitOid, ...caches, signal }
+        const size = previous
             ? await countLinesForCommitIncremental(
-                  {
-                      fs,
-                      dir,
-                      commitOid,
-                      prevCommitOid: state.prevCommitOid,
-                      blobCache,
-                      contentCache,
-                      treeCache,
-                      gitCache,
-                      signal,
-                  },
+                  { ...options, prevCommitOid: previous.commitOid },
                   fileStateMap,
                   treeLanguage,
-                  date,
-                  messages,
               )
-            : await countLinesForCommit(
-                  {
-                      fs,
-                      dir,
-                      commitOid,
-                      blobCache,
-                      contentCache,
-                      fileStateMap,
-                      treeLanguage,
-                      treeCache,
-                      gitCache,
-                      signal,
-                  },
-                  date,
-                  messages,
-              )
-        contentCache.clear()
-        state.prevCommitOid = commitOid
-        return dayStats
+            : await countLinesForCommit({ ...options, fileStateMap, treeLanguage })
+        caches.contentCache.clear()
+        previous = { commitOid, size }
+        return size
+    }
+}
+
+type DayActivity = Omit<DayStats, 'date' | keyof TreeSize>
+
+const addTo = (totals: Record<string, number>, key: string, value: number) => {
+    totals[key] = (totals[key] ?? 0) + value
+}
+
+/** Credit each commit's changes, compared with its git parent, to its author. Merge commits write nothing new. */
+const measureActivity = async (repo: LocalRepo, caches: Caches, day: DailyCommit | undefined): Promise<DayActivity> => {
+    const languageAdded: Record<string, number> = {}
+    const languageRemoved: Record<string, number> = {}
+    const contributorAdded: Record<string, number> = {}
+    const contributorRemoved: Record<string, number> = {}
+
+    for (const { hash, author, parentOids } of day?.commits ?? []) {
+        if (repo.signal.aborted) throw new Error('Cancelled')
+        if (parentOids.length > 1) continue
+        const contribution = await computeCommitContribution({
+            fs: repo.fs,
+            dir: repo.dir,
+            commitOid: hash,
+            parentOid: parentOids.at(0),
+            ...caches,
+        })
+        caches.contentCache.clear()
+        for (const [id, count] of Object.entries(contribution.languageAdded)) addTo(languageAdded, id, count)
+        for (const [id, count] of Object.entries(contribution.languageRemoved)) addTo(languageRemoved, id, count)
+        addTo(contributorAdded, author, contribution.totalAdded)
+        addTo(contributorRemoved, author, contribution.totalRemoved)
     }
 
-    for (let i = 0; i < dayEntries.length; i++) {
-        if (signal.aborted) throw new Error('Cancelled')
-
-        const { date, commit } = dayEntries[i]
-
-        onProgress({ type: 'process', current: i + 1, total: totalDays, date })
-
-        let dayStats: DayStats | undefined
-
-        if (commit) {
-            if (commit.commits && commit.commits.length > 0) {
-                // Multi-commit path: iterate each commit to attribute line deltas to authors
-                const dayLanguageAdded: Record<string, number> = {}
-                const dayLanguageRemoved: Record<string, number> = {}
-                const dayContributorAdded: Record<string, number> = {}
-                const dayContributorRemoved: Record<string, number> = {}
-
-                for (const ce of commit.commits) {
-                    dayStats = await countCommit(ce.hash, date, commit.messages)
-
-                    // Parent-based attribution; merge commits (>1 parent) are skipped
-                    if (ce.parentOids.length <= 1) {
-                        const parentOid = ce.parentOids.length === 1 ? ce.parentOids[0] : undefined
-                        const contribution = await computeCommitContribution({
-                            fs,
-                            dir,
-                            commitOid: ce.hash,
-                            parentOid,
-                            blobCache,
-                            contentCache,
-                            treeCache,
-                            // `treeLanguage` describes this commit's tree: it was just counted
-                            treeHasCppSources: treeLanguage.cppSourceCount > 0,
-                            gitCache,
-                        })
-
-                        authorLineTotals.set(
-                            ce.author,
-                            (authorLineTotals.get(ce.author) ?? 0) + contribution.totalDelta,
-                        )
-
-                        for (const [lang, value] of Object.entries(contribution.languageAdded)) {
-                            dayLanguageAdded[lang] = (dayLanguageAdded[lang] ?? 0) + value
-                        }
-                        for (const [lang, value] of Object.entries(contribution.languageRemoved)) {
-                            dayLanguageRemoved[lang] = (dayLanguageRemoved[lang] ?? 0) + value
-                        }
-                        dayContributorAdded[ce.author] = (dayContributorAdded[ce.author] ?? 0) + contribution.totalAdded
-                        dayContributorRemoved[ce.author] =
-                            (dayContributorRemoved[ce.author] ?? 0) + contribution.totalRemoved
-                        contentCache.clear()
-                    }
-                }
-
-                // dayStats from the last iteration = the day's end state (correct for the language chart)
-                if (dayStats) {
-                    dayStats.authors = commit.authors
-                    dayStats.contributors = Object.fromEntries(authorLineTotals)
-                    dayStats.languageAdded = dayLanguageAdded
-                    dayStats.languageRemoved = dayLanguageRemoved
-                    dayStats.contributorAdded = dayContributorAdded
-                    dayStats.contributorRemoved = dayContributorRemoved
-                }
-            } else {
-                // Backward compat: data without a commits array — single-commit behavior
-                dayStats = await countCommit(commit.hash, date, commit.messages)
-                dayStats.authors = commit.authors
-            }
-            if (dayStats) state.prevDay = dayStats
-        } else if (state.prevDay) {
-            // Gap day: carry forward previous stats
-            const prevDay = state.prevDay
-            dayStats = {
-                date,
-                total: prevDay.total,
-                languages: Object.fromEntries(Object.entries(prevDay.languages).map(([k, v]) => [k, { ...v }])),
-                ...(prevDay.unrecognized ? { unrecognized: { ...prevDay.unrecognized } } : {}),
-                comments: ['-'],
-                authors: [],
-                contributors: prevDay.contributors ? { ...prevDay.contributors } : undefined,
-                languageAdded: {},
-                languageRemoved: {},
-                contributorAdded: {},
-                contributorRemoved: {},
-            }
-        }
-
-        if (!dayStats) continue
-        days.push(dayStats)
-        onProgress({ type: 'day-result', day: dayStats })
+    return {
+        commitCount: day?.commits.length ?? 0,
+        authors: day?.authors ?? [],
+        languageAdded,
+        languageRemoved,
+        contributorAdded,
+        contributorRemoved,
     }
+}
 
+const processDays = async (params: {
+    repo: LocalRepo
+    timeline: TimelineDay[]
+    gitCache: object
+    /** What to count first, so that the first day only needs a diff */
+    seedOid?: string
+}): Promise<DayStats[]> => {
+    const { repo, timeline, gitCache, seedOid } = params
+    const caches = createCaches(gitCache)
+    const countTree = createTreeCounter(repo, caches)
+    if (seedOid !== undefined) await countTree(seedOid)
+
+    const days: DayStats[] = []
+    for (const [i, { date, commit, tipOid }] of timeline.entries()) {
+        if (repo.signal.aborted) throw new Error('Cancelled')
+        repo.onProgress({ type: 'process', current: i + 1, total: timeline.length, date })
+
+        const size: TreeSize = tipOid === undefined ? { total: 0, languages: {} } : await countTree(tipOid)
+        const day: DayStats = { date, ...size, ...(await measureActivity(repo, caches, commit)) }
+        days.push(day)
+        repo.onProgress({ type: 'day-result', day })
+    }
     return days
 }
 
@@ -233,8 +154,12 @@ const loadHistory = async (repo: LocalRepo, gitCache: object): Promise<DailyComm
             })
         },
     })
-    if (dailyCommits.length === 0) throw new Error('No commits found in repository')
     return dailyCommits
+}
+
+const loadMainline = (repo: LocalRepo, headOid: string, gitCache: object): Promise<MainlineCommit[]> => {
+    const { fs, dir, defaultBranch, repoUrl, signal } = repo
+    return readMainline({ fs, dir, headOid, defaultBranch, repoUrl, gitCache, signal })
 }
 
 const buildResult = (
@@ -268,15 +193,8 @@ export const analyzeLocalRepo = async (repo: LocalRepo, repoSizeBytes?: number):
     const gitCache = {}
     const mailmapOid = await readMailmapOid(repo.fs, repo.dir, repo.headOid, gitCache)
     const dailyCommits = await loadHistory(repo, gitCache)
-    const days = await processDays({
-        fs: repo.fs,
-        dir: repo.dir,
-        dayEntries: fillDateGaps(dailyCommits),
-        caches: createCaches(gitCache),
-        state: createEmptyState(),
-        signal: repo.signal,
-        onProgress: repo.onProgress,
-    })
+    const dayToTipMap = computeDayToTipMap(await loadMainline(repo, repo.headOid, gitCache))
+    const days = await processDays({ repo, timeline: buildTimeline(dailyCommits, dayToTipMap), gitCache })
     return buildResult(repo, days, mailmapOid, repoSizeBytes)
 }
 
@@ -290,20 +208,21 @@ const isAncestor = async (fs: FsClient, dir: string, oid: string, ancestor: stri
 }
 
 /**
- * Roll a cached result forward to `repo.headOid`, recounting only the days new commits can affect.
+ * Roll a cached result forward to `repo.headOid`, recounting only from the first day that new commits affect.
  *
- * New commits are bucketed by AUTHOR date, so a freshly merged branch can land on days before the last cached day.
- * We rewind to the earliest day holding a new commit, seed the counting state from the day before it, and recount
- * from there. The result equals a full analysis of the new history. Falls back to a full analysis of the local clone
- * when the cached result can't be trusted as a prefix: rewritten history, a changed `.mailmap`, or a different
- * counting engine version.
+ * New commits can affect days before the last cached one in two ways: they count as activity on the day they were
+ * WRITTEN, and they can change which commit was the tip of the default branch at the end of a past day (a swapped
+ * merge, or a clock that was behind). We keep the days before the first affected one, and recount the rest. The result
+ * equals a full analysis of the new history. Falls back to a full analysis of the local clone when the cached days can't
+ * be trusted: rewritten history, a changed `.mailmap`, another default branch, or another counting engine version.
  */
 export const rollOnAnalysis = async (repo: LocalRepo, cachedResult: AnalysisResult): Promise<AnalysisResult> => {
-    const { fs, dir, headOid, signal, onProgress } = repo
+    const { fs, dir, headOid, signal } = repo
     const repoSizeBytes = cachedResult.repoSizeBytes
     const recomputeFully = () => analyzeLocalRepo(repo, repoSizeBytes)
 
     if (cachedResult.engineVersion !== countingEngineVersion) return recomputeFully()
+    if (cachedResult.defaultBranch !== repo.defaultBranch) return recomputeFully()
     if (headOid === cachedResult.headCommit) return { ...cachedResult, analyzedAt: new Date().toISOString() }
     if (!(await isAncestor(fs, dir, headOid, cachedResult.headCommit))) return recomputeFully()
 
@@ -313,53 +232,36 @@ export const rollOnAnalysis = async (repo: LocalRepo, cachedResult: AnalysisResu
 
     const dailyCommits = await loadHistory(repo, gitCache)
     const cachedAncestors = await collectAncestorOids({ fs, dir, ref: cachedResult.headCommit, gitCache, signal })
-    const firstAffectedIndex = dailyCommits.findIndex((day) =>
-        day.commits.some((commit) => !cachedAncestors.has(commit.hash)),
-    )
-    if (firstAffectedIndex === -1) return { ...cachedResult, headCommit: headOid, analyzedAt: new Date().toISOString() }
-    // No earlier day to seed from: everything is affected anyway
+    const mainline = await loadMainline(repo, headOid, gitCache)
+    const cachedHeadIndex = mainline.findIndex((commit) => commit.oid === cachedResult.headCommit)
+    // After a swapped merge, the cached HEAD can sit on a side branch now
+    const cachedMainline =
+        cachedHeadIndex === -1
+            ? await loadMainline(repo, cachedResult.headCommit, gitCache)
+            : mainline.slice(0, cachedHeadIndex + 1)
+
+    const timeline = buildTimeline(dailyCommits, computeDayToTipMap(mainline))
+    const cachedDayToTipMap = computeDayToTipMap(cachedMainline)
+    const cachedDates = new Set(cachedResult.days.map((day) => day.date))
+    let cachedTipOid: string | undefined
+    const firstAffectedIndex = timeline.findIndex(({ date, commit, tipOid }) => {
+        cachedTipOid = cachedDayToTipMap.get(date) ?? cachedTipOid
+        return (
+            !cachedDates.has(date) ||
+            tipOid !== cachedTipOid ||
+            commit?.commits.some(({ hash }) => !cachedAncestors.has(hash))
+        )
+    })
     if (firstAffectedIndex === 0) return recomputeFully()
 
-    // Days up to the seed hold only old commits, so they match the cached run. The gap days between the seed and the
-    // first new commit get recounted (carried forward) along with everything after.
-    const seedCommit = dailyCommits[firstAffectedIndex - 1]
-    const seedDay = cachedResult.days.find((day) => day.date === seedCommit.date)
-    if (!seedDay?.contributors) return recomputeFully()
-
-    // Rebuild the per-file state at the end of the seed day with one full tree walk
-    const caches = createCaches(gitCache)
-    const state = createEmptyState()
-    const seedCommitOid = getLastCommitOfDay(seedCommit)
-    await countLinesForCommit(
-        {
-            fs,
-            dir,
-            commitOid: seedCommitOid,
-            blobCache: caches.blobCache,
-            contentCache: caches.contentCache,
-            fileStateMap: state.fileStateMap,
-            treeLanguage: state.treeLanguage,
-            treeCache: caches.treeCache,
-            gitCache,
-            signal,
-        },
-        seedCommit.date,
-        [],
-    )
-    caches.contentCache.clear()
-    state.prevCommitOid = seedCommitOid
-    state.prevDay = seedDay
-    for (const [author, lines] of Object.entries(seedDay.contributors)) state.authorLineTotals.set(author, lines)
-
+    const keptCount = firstAffectedIndex === -1 ? timeline.length : firstAffectedIndex
     const newDays = await processDays({
-        fs,
-        dir,
-        dayEntries: fillDateGaps(dailyCommits).filter((entry) => entry.date > seedCommit.date),
-        caches,
-        state,
-        signal,
-        onProgress,
+        repo,
+        timeline: timeline.slice(keptCount),
+        gitCache,
+        seedOid: timeline[keptCount - 1].tipOid,
     })
-    const keptDays = cachedResult.days.filter((day) => day.date <= seedCommit.date)
+    const keptDates = new Set(timeline.slice(0, keptCount).map((day) => day.date))
+    const keptDays = cachedResult.days.filter((day) => keptDates.has(day.date))
     return buildResult(repo, [...keptDays, ...newDays], mailmapOid, repoSizeBytes)
 }

@@ -189,15 +189,15 @@ view modes.
 - **Age** — human-readable duration, start date, and optional "last active Mon YYYY" line shown when the last meaningful
   code change (>10 non-meta lines) is more than 30 days before the last commit. Also shows a dead-repo indicator when
   inactive for 6+ months.
-- **Peak day** — single largest daily growth, with date
+- **Peak day** — single largest daily growth of the default branch, with date (a merge counts on the day it landed)
 - **Contributors** — distinct author count derived from `DayStats.authors`, with top-N commit-day concentration
   percentage
 
 #### Data table (below the chart)
 
-A sortable table with one row per date and dynamic columns based on detected languages (matching the chart layers). Show
-a "Copy CSV" button and a "Download CSV" button. CSV columns: `date`, then one column per displayed language (using the
-same rule), then `Other`, then `total`.
+A sortable table with one row per date when somebody wrote a commit or the size changed, and dynamic columns based on
+detected languages (matching the chart layers). Show a "Copy CSV" button and a "Download CSV" button. CSV columns:
+`date`, then one column per displayed language (using the same rule), then `Other`, then `total`.
 
 #### Share
 
@@ -315,14 +315,20 @@ interface LanguageCount {
     test?: number
 }
 
-/** One row per calendar date */
+/** One row per calendar date (UTC) */
 interface DayStats {
     date: string // 'YYYY-MM-DD'
+    // What the default branch held at the end of the day
     total: number // Sum of all languages
     languages: Record<string, LanguageCount> // Keyed by language id (e.g. 'python', 'rust')
     unrecognized?: Record<string, number> // Top unrecognized extensions or filenames by lines
-    comments: string[] // Commit messages for this day
+    // Commits written that day (author date). They may have landed on the default branch later.
+    commitCount: number
     authors: string[] // Unique "Name <email>" identifiers for this day
+    languageAdded?: Record<string, number>
+    languageRemoved?: Record<string, number>
+    contributorAdded?: Record<string, number>
+    contributorRemoved?: Record<string, number>
 }
 
 /** Full analysis result, stored in cache */
@@ -376,20 +382,19 @@ This runs entirely in the Web Worker. Port the Go logic from `scripts/` to TypeS
 
 ### Step 1: Get commit history
 
-Use `git.log()` to get all commits on the default branch. Group by date (YYYY-MM-DD), keep the latest commit hash per
-day but collect all commit messages.
+Visit every commit reachable from the default branch, and group them by author date (YYYY-MM-DD, UTC). These give the
+commit counts, authors, and lines added and removed per day.
 
-```ts
-const commits = await git.log({ fs, dir, ref: defaultBranch })
-// Group by date, keep first (latest) hash per date
-```
+Then find the tip of the default branch at the end of each day: follow the branch back from HEAD by first parents (or by
+the second parent of a merge that brought the default branch into another one), and take the last commit with a
+committer date on or before that day. Author dates won't do here: rebased and late-merged commits keep an old author
+date but contain later code. `src/lib/CLAUDE.md` § What a day means has the details.
 
-### Step 2: Process each day's commit
+### Step 2: Process each day
 
 For each day (in chronological order — important for live chart preview):
 
-1. `git.readTree({ fs, dir, oid: commitHash })` — get the recursive file tree
-    - Actually: resolve commit → tree, then walk recursively with `git.readTree`
+1. Resolve the day's tip → tree, then walk recursively with `git.readTree`
 2. For each file entry in the tree:
     - Skip files matching `skipPatterns` (lock files, binary extensions — see `stats.go` for the base list)
     - `git.readBlob({ fs, dir, oid: blobOid })` — get file content
@@ -408,8 +413,8 @@ For each day (in chronological order — important for live chart preview):
 
 ### Step 3: Fill date gaps
 
-For dates between the first and last commit that have no commits, carry forward the previous day's stats (with
-`comments: ["-"]`). This matches the Go implementation.
+The result has a row for every day from the first commit written or landed to the last one. When nothing landed on a
+day, its size is the same as the day before.
 
 ### Step 4: Return the full `AnalysisResult`
 

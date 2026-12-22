@@ -5,11 +5,15 @@ a Web Worker.
 
 ## Module overview
 
-- `types.ts` — Shared interfaces: LanguageDefinition, LanguageCount, DayStats (includes `authors` per day, optional
-  `contributors` map of per-author cumulative line counts, optional `unrecognized` breakdown, and optional velocity
-  fields `languageAdded`/`languageRemoved` /`contributorAdded`/`contributorRemoved` for per-day activity breakdown),
-  AnalysisResult (includes `headCommit` for freshness checking, optional `totalContributors`, and the roll-on guards
-  `mailmapOid` (root `.mailmap` blob OID, `''` when absent) and `engineVersion`), SharedCacheEntry, ProgressEvent
+- `types.ts` — Shared interfaces: LanguageDefinition, LanguageCount, TreeSize (what one tree holds), DayStats (see "What
+  a day means"), AnalysisResult (includes `headCommit` for freshness checking, optional `totalContributors`, and the
+  roll-on guards `mailmapOid` (root `.mailmap` blob OID, `''` when absent) and `engineVersion`), SharedCacheEntry,
+  ProgressEvent
+- `upgrade-result.ts` — `upgradeResult` brings results stored before engine version 5 to today's `DayStats` shape
+  (commit messages in `comments` → `commitCount`, cumulative `contributors` → `contributorAdded`/`contributorRemoved`).
+  `cache.ts` and `server-cache.ts` call it on every read, so nothing else knows the old shape.
+- `contributors.ts` — Cumulative lines per author, derived from the per-day added and removed lines.
+- `active-days.ts` — `listActiveDays`: the rows of the data table and CSV (commits written, or the size changed).
 - `languages.ts` — Language registry (~70 entries) and detection. `detectLanguageByPath` tries, in order: exact filename
   (`Makefile`, `CMakeLists.txt`), extension, the name under a wrapper suffix (`config.h.in`, `.env.example`), then
   filename patterns (`Dockerfile.dev`, `LICENSE-MIT`, any other dotfile is config). `detectLanguageByContent` reads the
@@ -88,11 +92,11 @@ a Web Worker.
 - `worker/classify-error.ts` — Maps a pipeline failure to the user-facing message and `ErrorKind`. Storage errors are
   recognized by name first, since their details can hold numbers that look like HTTP statuses. Pages can't tell whether
   a window is private, so the messages only suggest it.
-- `git/history.ts` — Commit log grouped by date, consecutive date generation, gap filling. `CommitEntry` stores
-  per-commit metadata (hash, author, message, timestamp, parentOids). `DailyCommit` holds the `commits` of one UTC
-  author date, plus their `messages`, deduplicated `authors` (`"Name <email>"`), and the last one's `hash`, all
-  oldest-first. `getCommitsByDate` accepts an optional `normalizeAuthor(name, email)` callback for mailmap
-  normalization.
+- `git/history.ts` — Commits grouped by UTC author date (`getCommitsByDate`), and `buildTimeline`, which lists every
+  calendar day with the commits written that day and the default branch's tip at the end of it. `CommitEntry` stores
+  per-commit metadata (hash, author, timestamp, parentOids). `DailyCommit` holds the `commits` of one date and their
+  deduplicated `authors` (`"Name <email>"`), oldest-first. `getCommitsByDate` accepts an optional
+  `normalizeAuthor(name, email)` callback for mailmap normalization.
     - Walk: `walkHistory` visits every commit reachable from the ref once. It pops an OID off a frontier stack, reads
       that one commit with `git.readCommit`, and pushes all its unseen parents. Memory stays bounded because only OIDs
       are held: the frontier, and a `CompactOidSet` (20-byte binary values in a flat Uint8Array-backed hash set, ~4x
@@ -103,9 +107,9 @@ a Web Worker.
       unvisited parent loses whatever is only reachable through the others (12,236 of 17,812 commits on Cmdr's repo),
       and restarting from each frontier tip rereads shared ancestors. The walk ignores `.git/shallow`; our clones are
       always full. Regression anchor: `tests/history-walk.test.ts`.
-    - Decision/Why: order within a day is by author timestamp, then parents before children (direct parent links among
-      the commits sharing that timestamp), then OID. It must not depend on the walk: roll-on keeps cached days that a
-      walk from an older head produced, and rebases often leave many commits in the same second.
+    - Decision/Why: order within a day is by author timestamp, then OID. Only the order of `authors` depends on it, but
+      it must not depend on the walk: roll-on keeps cached days that a walk from an older head produced.
+- `git/mainline.ts` — Which commit was the tip of the default branch on each day. See "What a day means".
 - `git/mailmap.ts` — Lightweight .mailmap parser supporting all 4 forms (name-only, email-only, both by email, both by
   name+email). Exports `parseMailmap(content)`, `createMailmapLookup(entries)` (returns normalized "Name <email>" with
   most-specific-form-wins priority), and `readMailmapFromRepo(fs, dir, headRef, gitCache?)` which reads `.mailmap` from
@@ -129,8 +133,9 @@ a Web Worker.
   of diff entries (added/modified/deleted) with path and relevant OIDs. `countLinesForCommitIncremental` delegates to
   `diffTreesDetailed` internally. `computeCommitContribution` (exported) computes per-language lines added/removed for a
   single commit vs its git parent (not the previous commit in timestamp order), returning `languageAdded`,
-  `languageRemoved`, and totals. It takes `treeHasCppSources` for the commit being attributed and classifies BOTH diff
-  sides with that `.h` mapping, so a C/C++ flip alone never shows up as activity.
+  `languageRemoved`, and totals. It classifies BOTH diff sides with the `.h` mapping of the commit's own tree, so a
+  C/C++ flip alone never shows up as activity. `hasCppSources` finds that mapping, only for diffs that touch a header,
+  and remembers the answer per subtree OID (`cppTreeCache`).
 - Classification is a pure function of each commit's tree (regression anchor: `tests/roll-on.test.ts` "C/C++ header
   classification"). `TreeLanguageState.cppSourceCount` counts `.cpp`/`.cc`/`.cxx` paths in the current tree: set by the
   full count, then kept in step with `fileStateMap` by the incremental diff (added +1, deleted −1). When the count
@@ -140,21 +145,54 @@ a Web Worker.
   run.
 - `git/pipeline.ts` — Analysis of an already cloned repo on any `FsClient` (node fs in tests, LightningFS in the
   worker). `analyzeLocalRepo` runs the full history; `rollOnAnalysis` rolls a cached result forward (see "Roll-on
-  refresh" below). Both share one `processDays` with a seedable `ProcessingState`. Reads `.mailmap` via
-  `readMailmapFromRepo` and passes a `normalizeAuthor` callback to `getCommitsByDate`. `countingEngineVersion` (from
+  refresh" below). Both share one `processDays`: for each day, `createTreeCounter` counts the tip's tree (a diff against
+  the previous tip) and `measureActivity` diffs each commit written that day against its git parent. The two are
+  independent, and no day depends on the numbers of another. Merge commits (>1 parent) add no activity. Reads `.mailmap`
+  via `readMailmapFromRepo` and passes a `normalizeAuthor` callback to `getCommitsByDate`. `countingEngineVersion` (from
   `engine-version.ts`) is stored on every result. Tests: `tests/roll-on.test.ts`.
 - `worker/analyzer.worker.ts` — Web Worker entry point (Comlink): network and LightningFS around `git/pipeline.ts`.
   `analyze` detects the branch, clones, then `analyzeLocalRepo`. `analyzeIncremental` fetches into the persisted clone
   (or clones when this device has none), moves the local branch ref to the fetched `refs/remotes/origin/<branch>`
   (`git.fetch` alone only moves the remote-tracking ref), then `rollOnAnalysis`. `getRemoteHead` is the cheap freshness
-  check (`getRemoteBranchHead` in `clone.ts`: one `listServerRefs` request). `processDays` iterates individual commits
-  within each day (via `DailyCommit.commits`), running incremental tree diffs per commit. Attribution uses
-  `computeCommitContribution` to diff each commit against its git parent (not the previous commit in timestamp order),
-  fixing incorrect deltas from interleaved branch commits. Merge commits (>1 parent) are skipped. Per-day velocity
-  fields (`languageAdded`, `languageRemoved`, `contributorAdded`, `contributorRemoved`) are accumulated from individual
-  commit contributions and written to `DayStats`. Gap days get empty velocity maps. Both pipelines compute
-  `totalContributors` by collecting all unique authors across all days.
+  check (`getRemoteBranchHead` in `clone.ts`: one `listServerRefs` request).
 - `worker/analyzer.api.ts` — Comlink wrapper for main thread consumption
+
+## What a day means
+
+A `DayStats` row holds two kinds of facts, with different dates behind them. All days are UTC.
+
+- **Size** (`total`, `languages`, `unrecognized`): what the default branch held at the end of that day.
+- **Activity** (`commitCount`, `authors`, `languageAdded`/`languageRemoved`, `contributorAdded`/`contributorRemoved`):
+  commits by AUTHOR date, so work counts on the day it was written, even if it landed months later.
+
+Consequences:
+
+- Size can change on a day with `commitCount: 0` (old work landed), and a day can have commits but an unchanged size.
+  Growth, peak day, and "last active" in the summary cards go by size. Commit counts and contributors go by activity.
+- In velocity mode, languages and contributors show activity. Everything split into prod and test ("Prod vs test", and
+  the test layers in "All") is the difference between two days' sizes.
+- The range runs from the first commit written or landed to the last one (`buildTimeline`). Days before anything landed
+  have `total: 0` (an older project merged into a younger repo). The last day always equals HEAD's tree.
+
+How we find the tip of the default branch at the end of a day (`git/mainline.ts`):
+
+- `readMainline` walks from HEAD along first parents, except through merges that brought the default branch INTO another
+  one (`isDefaultBranchMergedIn`): there the second parent is the default branch's past. Such merges end up on the
+  default branch through a fast-forward, or a `git pull` before a push. Git's standard merge message is the only trace,
+  so custom messages fall back to the first parent. `main` and `master` count as the same name, because of renames.
+    - Decision/Why: plain first-parent is wrong for a common workflow. 14 of 17 public repos we looked at have such
+      merges. Express developed 5.x on a branch for ten years, then made it `master`: by first parents, `master` held
+      5.0 betas in 2022, while 4.18 was what it really had. Requests, Flask, Bottle, and Rails have `git pull` merges.
+- `computeDayToTipMap` dates each of these commits by COMMITTER date (rebasing, `git am`, and forge merges set it when
+  the work lands). A commit can't have landed after its successors, so chain order wins over odd clocks.
+    - Decision/Why: this used to be the day's last commit by AUTHOR date, from any branch. Rebased and late-merged
+      commits then showed later code on earlier days: Mocha had 78 spikes that reversed within three days, now zero.
+    - A root commit committed on a later day than written means that somebody rewrote history from the start, which
+      resets committer dates. Until the first commit written and committed on the same day, author dates are used, in
+      chain order. Otherwise, years of history would sit on the day of the rewrite.
+    - Known limit: one mainline commit with a far too old committer date (1970) pulls everything before it to that day.
+      The worst we saw in public repos is 24 days (Bitcoin).
+- Tests: `tests/end-of-day.test.ts`, each with roll-on.
 
 ## Key patterns
 
@@ -171,13 +209,12 @@ a Web Worker.
   access because JavaScript is single-threaded (Map operations are atomic between await points).
 - Non-UTF-8 handling: `processFile` uses `TextDecoder('utf-8', { fatal: true })`. On decode failure, line counts are
   computed from raw bytes (0x0A counting) and inline test detection is skipped.
-- Diff-based processing: After the first commit (full tree walk via `listFilesAtCommitCached`), subsequent commits use
-  `diffTreesDetailed` for recursive tree diffing with `git.readTree` against the previous commit. The `treeCache`
-  (`LruMap` with 10K cap) shared across all commits reduces redundant IndexedDB reads — once a tree object is read, it
-  is served from memory (evicting least-recently-used entries when full). Unchanged subtrees (same tree OID) are skipped
-  instantly via OID comparison. A `fileStateMap` (path -> FileState) tracks current state and is updated incrementally.
+- Diff-based processing: After the first tip (full tree walk via `listFilesAtCommitCached`), subsequent tips use
+  `diffTreesDetailed` for recursive tree diffing with `git.readTree` against the previous tip. The `treeCache` (`LruMap`
+  with 10K cap) shared across all commits reduces redundant IndexedDB reads — once a tree object is read, it is served
+  from memory (evicting least-recently-used entries when full). Unchanged subtrees (same tree OID) are skipped instantly
+  via OID comparison. A `fileStateMap` (path -> FileState) tracks current state and is updated incrementally.
   `computeDayStatsFromFileState` aggregates the map into DayStats.
-- Date gaps are filled by carrying forward the previous day's stats with `comments: ["-"]` and `authors: []`
 - `noTestSplit` languages have no prod/test split (LanguageCount.prod/test stay undefined). All other languages get test
   directory detection via `defaultTestDirPatterns`, even without explicit heuristics.
 - `classifyFile` order: noTestSplit → test dir → test file pattern → inline detection → default prod
@@ -186,12 +223,12 @@ a Web Worker.
     - Full recompute from the local clone (no re-clone) when `engineVersion` differs or is missing, the cached HEAD is
       not an ancestor of the new HEAD (force push, or missing objects), or `mailmapOid` differs or is missing (a
       `.mailmap` change rewrites past authors).
-    - Otherwise, new commits = reachable from new HEAD but not from cached HEAD. Days are bucketed by AUTHOR date, so a
-      merged branch can add commits to days long before the last cached day. The first day bucket holding a new commit
-      is the earliest affected day; the bucket before it is the seed. Cached days up to the seed are kept verbatim; the
-      seed's last commit gets one full tree count (`fileStateMap`, `treeLanguage`), contributors are seeded from the
-      cached seed day, and `processDays` recounts everything after the seed (including gap days). Because classification
-      depends only on the current tree, the seed count matches the full run's state exactly.
+    - It's also a full recompute when the default branch's name differs (it decides which merges are swapped).
+    - Otherwise, find the first affected day: it isn't in the cached result, a commit written that day is new (reachable
+      from new HEAD but not from cached HEAD), or the default branch's tip at the end of it differs between the
+      mainlines of the two HEADs (a swapped merge can replace the recent past). Cached days before it are kept verbatim,
+      `createTreeCounter` is seeded with a full count of the last kept day's tip, and `processDays` recounts the rest.
+      Because classification depends only on the current tree, the seed count matches the full run's state exactly.
 - `+page.svelte` wiring: On a local cache hit, the page checks the remote HEAD in the background (`getRemoteHead`); when
   it moved, it goes through `refreshFromBestSource`, as does the Refresh button (which fetches the remote HEAD first).
   That fetches the shared entry and asks `pickRefreshPlan` (`refresh-plan.ts`, pure, tested in
@@ -204,6 +241,11 @@ a Web Worker.
   uploads to the shared cache like a full run.
 - `analytics.ts` — `trackEvent(name, props)`, a typed no-throw wrapper around Umami's `window.umami?.track`, and
   `repoLabel(repoUrl)`. The event list lives in `functions/CLAUDE.md` § Custom events.
+- Result size: Decision/Why: `DayStats` stores no commit messages (only their count was used) and no cumulative lines
+  per author (every past author repeated on every day). Together they were 78–99% of a gzipped result, and pushed Jekyll
+  (72 MB), Flask (30 MB), and Requests (18 MB) over the shared cache's 10 MB cap. Now it's under 0.2 MB for every repo
+  we measured. Shared cache entries have `version: 2` since then, so open tabs running an older build treat them as a
+  miss.
 - `engine-version.ts` — `countingEngineVersion` (bump whenever counting rules change). Separate from `git/pipeline.ts`
   so the page reads it without bundling isomorphic-git.
 
@@ -215,7 +257,7 @@ a Web Worker.
   Languages only; Contributors tab shows All contributors / Top 10. A `buildContributorDatasets` function creates
   stacked areas per contributor (using the same mineral color palette by rank), with `computeVisibleContributors`
   filtering by >= 5% of total (all-contributors mode) or top 10. Contributor values are clamped to `Math.max(0, ...)`.
-  The Contributors tab is disabled when `DayStats.contributors` data is unavailable. Velocity mode
+  The Contributors tab is disabled when `DayStats.contributorAdded` data is unavailable. Velocity mode
   (`buildVelocityDatasets`) respects language sub-modes: "All" splits per-language velocity into prod/test layers
   (derived from consecutive cumulative values), "Prod vs test" shows two aggregate stacks (Production/Test velocity),
   and "Languages only" shows per-language activity (`Math.max(added, removed)`). When velocity fields (`languageAdded`,

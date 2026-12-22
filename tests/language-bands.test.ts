@@ -12,7 +12,7 @@ const makeDay = (date: string, lines: Record<string, number>, extra: Partial<Day
     date,
     total: Object.values(lines).reduce((sum, n) => sum + n, 0),
     languages: Object.fromEntries(Object.entries(lines).map(([id, total]) => [id, { total }])),
-    comments: [],
+    commitCount: 0,
     authors: [],
     ...extra,
 })

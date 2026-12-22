@@ -108,19 +108,10 @@ describe('history walk', () => {
 describe('order within a day', () => {
     const noon = '2024-01-01T12:00:00Z'
 
-    it('puts parents before children when timestamps are equal, and the last one is the hash of the day', async () => {
-        const chain: string[] = []
-        for (let i = 0; i < 6; i++) chain.push(await commit(`step ${i}`, noon, chain.slice(-1)))
-        const [day] = await getCommitsByDate({ fs, dir, ref: chain[5] })
-        expect(day.commits.map((c) => c.hash)).toEqual(chain)
-        expect(day.hash).toBe(chain[5])
-    })
-
-    it('takes the latest author timestamp as the hash of the day, even when it is not the tip', async () => {
+    it('is by author timestamp, even when history goes the other way', async () => {
         const late = await commit('late', '2024-01-01T18:00:00Z', [])
         const tip = await commit('tip', '2024-01-01T09:00:00Z', [late])
         const [day] = await getCommitsByDate({ fs, dir, ref: tip })
-        expect(day.hash).toBe(late)
         expect(day.commits.map((c) => c.hash)).toEqual([tip, late])
     })
 

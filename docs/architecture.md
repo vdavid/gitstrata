@@ -11,13 +11,15 @@ Details: [`src/lib/CLAUDE.md`](../src/lib/CLAUDE.md)
 | `components/`       | Svelte UI — `ResultsChart`, `ResultsTable`, `ResultsSummary`, `PipelineProgress`, `RepoInput`, era-markers plugin |
 | `git/clone.ts`      | Clone/fetch via isomorphic-git + lightning-fs, abort support, staleness monitor                                   |
 | `git/repo-fs.ts`    | Repo filesystem: LightningFS with large files split, and recognizable storage errors                              |
-| `git/history.ts`    | Commit log grouped by date, full DAG walk, `CompactOidSet` dedup                                                  |
+| `git/history.ts`    | Commits grouped by author date, full DAG walk, `CompactOidSet` dedup, timeline of calendar days                   |
+| `git/mainline.ts`   | Which commit was the tip of the default branch at the end of each day                                             |
 | `git/count.ts`      | Line counting per tree, prod/test classification, blob dedup, incremental tree diffing                            |
 | `git/mailmap.ts`    | `.mailmap` parsing and author normalization                                                                       |
 | `worker/`           | Web Worker entry point (Comlink) — orchestrates full and incremental analysis pipelines                           |
 | `types.ts`          | Shared interfaces (`LanguageCount`, `DayStats`, `AnalysisResult`, `ProgressEvent`, etc.)                          |
 | `languages.ts`      | Language registry (~70 entries), detection by filename, extension, and shebang, inline test detection             |
 | `language-bands.ts` | Which languages get their own band, and what "Other" holds                                                        |
+| `upgrade-result.ts` | Brings stored results from older versions to today's shape                                                        |
 | `cache.ts`          | IndexedDB results cache — LRU eviction, 500 MB limit, separate meta store                                         |
 | `server-cache.ts`   | Shared server cache client (opt-in via `PUBLIC_SHARED_CACHE_URL`)                                                 |
 | `url.ts`            | Repo URL parsing and normalization (GitHub/GitLab/Bitbucket, owner/repo and protocol-less shorthands)             |
@@ -61,8 +63,8 @@ TypeScript stays below 7 until `typescript-eslint` supports it.
 
 - **Web Worker isolation** — All git operations and line counting run in a dedicated Web Worker (via Comlink). The main
   thread only drives the UI.
-- **Diff-based incremental processing** — After the first commit's full tree walk, every subsequent commit uses
-  recursive tree diffing (`diffTreesDetailed`) so only changed files are re-counted.
+- **Diff-based incremental processing** — After the first commit's full tree walk, every subsequent day uses recursive
+  tree diffing (`diffTreesDetailed`) so only changed files are re-counted.
 - **IndexedDB caching with LRU eviction** — Analysis results are cached client-side in IndexedDB with a 500 MB cap. A
   separate lightweight meta store enables eviction and size checks without deserializing full results.
 - **Incremental refresh** — `analyzeIncremental` fetches only new commits since the last cached result and merges the

@@ -4,9 +4,8 @@ export interface LanguageCount {
     test?: number
 }
 
-/** One row per calendar date */
-export interface DayStats {
-    date: string // 'YYYY-MM-DD'
+/** Line counts of one commit's tree */
+export interface TreeSize {
     total: number // Sum of all languages
     languages: Record<string, LanguageCount> // Keyed by language id
     /**
@@ -14,17 +13,26 @@ export interface DayStats {
      * extension, by line count at end of day. Undefined when there are none, and for old cached results.
      */
     unrecognized?: Record<string, number>
-    comments: string[] // Commit messages for this day
+}
+
+/**
+ * One row per calendar date (UTC). The size is what the default branch held at the end of the day. Everything else is
+ * about the commits WRITTEN that day (author date), which may have landed on the default branch later.
+ */
+export interface DayStats extends TreeSize {
+    date: string // 'YYYY-MM-DD'
+    commitCount: number // Zero on days when nobody wrote a commit
     authors: string[] // Unique author identifiers for this day
-    /** Per-author cumulative line count at end of day. Undefined for old cached results. */
-    contributors?: Record<string, number>
-    /** Per-language lines added this day (for velocity mode). Undefined for old cached results. */
+    /** Per-language lines added this day, merge commits excluded. Undefined for old cached results. */
     languageAdded?: Record<string, number>
-    /** Per-language lines removed this day (for velocity mode). Undefined for old cached results. */
+    /** Per-language lines removed this day. Undefined for old cached results. */
     languageRemoved?: Record<string, number>
-    /** Per-author lines added this day (for velocity mode). Undefined for old cached results. */
+    /**
+     * Per-author lines added this day. Cumulative counts are derived from these (`contributors.ts`): storing them would
+     * repeat every past author on every day. Undefined for old cached results.
+     */
     contributorAdded?: Record<string, number>
-    /** Per-author lines removed this day (for velocity mode). Undefined for old cached results. */
+    /** Per-author lines removed this day. Undefined for old cached results. */
     contributorRemoved?: Record<string, number>
 }
 
@@ -50,7 +58,8 @@ export interface AnalysisResult {
 
 /** Payload stored in the shared server cache (R2) */
 export interface SharedCacheEntry {
-    version: 1
+    /** 1: `DayStats` before `commitCount`, see `upgrade-result.ts` */
+    version: 1 | 2
     repoUrl: string
     headCommit: string
     result: AnalysisResult

@@ -1,6 +1,6 @@
 import git, { type FsClient } from 'isomorphic-git'
 import type { LanguageDefinition } from '../types'
-import type { DayStats, LanguageCount } from '../types'
+import type { LanguageCount, TreeSize } from '../types'
 import {
     defaultTestDirPatterns,
     detectLanguage,
@@ -345,11 +345,7 @@ const pickTopUnrecognized = (keyToLinesMap: Map<string, number>): Record<string,
             .slice(0, maxUnrecognizedKinds),
     )
 
-const computeDayStatsFromFileState = (
-    fileStateMap: ReadonlyMap<string, FileState>,
-    date: string,
-    messages: string[],
-): DayStats => {
+const computeTreeSize = (fileStateMap: ReadonlyMap<string, FileState>): TreeSize => {
     const languages: Record<string, LanguageCount> = {}
     const unrecognized = new Map<string, number>()
     let total = 0
@@ -389,21 +385,14 @@ const computeDayStatsFromFileState = (
     }
 
     return {
-        date,
         total,
         languages,
         ...(unrecognized.size > 0 ? { unrecognized: pickTopUnrecognized(unrecognized) } : {}),
-        comments: messages,
-        authors: [],
     }
 }
 
 /** Full tree walk; uses blob dedup caches to avoid redundant reads. */
-export const countLinesForCommit = async (
-    options: CountOptions,
-    date: string,
-    messages: string[],
-): Promise<DayStats> => {
+export const countLinesForCommit = async (options: CountOptions): Promise<TreeSize> => {
     const { fs, dir, commitOid, blobCache, contentCache, signal, fileStateMap, treeLanguage, treeCache, gitCache } =
         options
 
@@ -438,7 +427,7 @@ export const countLinesForCommit = async (
 
     const states = fileStateMap ?? new Map<string, FileState>()
     files.forEach((file, i) => states.set(file.path, fileResults[i]))
-    return computeDayStatsFromFileState(states, date, messages)
+    return computeTreeSize(states)
 }
 
 const processFile = async (
@@ -604,9 +593,7 @@ export const countLinesForCommitIncremental = async (
     options: CountOptions & { prevCommitOid: string },
     fileStateMap: Map<string, FileState>,
     treeLanguage: TreeLanguageState,
-    date: string,
-    messages: string[],
-): Promise<DayStats> => {
+): Promise<TreeSize> => {
     const { fs, dir, commitOid, prevCommitOid, blobCache, contentCache, signal, gitCache } = options
     const treeCache = options.treeCache ?? new Map<string, TreeEntry[]>()
 
@@ -656,13 +643,13 @@ export const countLinesForCommitIncremental = async (
     for (const file of added) {
         if (isCppSourcePath(file.path)) treeLanguage.cppSourceCount++
     }
-    const hasCppSources = treeLanguage.cppSourceCount > 0
-    const extensionMap = resolveHeaderLanguage(hasCppSources)
+    const hasCppSourcesNow = treeLanguage.cppSourceCount > 0
+    const extensionMap = resolveHeaderLanguage(hasCppSourcesNow)
 
     // When `.h` flips between C and C++, unchanged headers need reclassifying too. Flips are rare.
     const changedPaths = new Set([...added, ...modified].map((file) => file.path))
     const reclassifiedHeaders: FileEntry[] =
-        hasCppSources === hadCppSources
+        hasCppSourcesNow === hadCppSources
             ? []
             : [...fileStateMap]
                   .filter(([path]) => isHeaderPath(path) && !changedPaths.has(path))
@@ -684,17 +671,45 @@ export const countLinesForCommitIncremental = async (
         fileStateMap.set(changedFiles[i].path, fileResults[i])
     }
 
-    return computeDayStatsFromFileState(fileStateMap, date, messages)
+    return computeTreeSize(fileStateMap)
+}
+
+/** Whether a tree holds C++ sources, which decides if its `.h` files are C or C++. Remembers the answer per subtree. */
+const hasCppSources = async (options: {
+    fs: FsClient
+    dir: string
+    treeOid: string
+    treeCache: Map<string, TreeEntry[]>
+    cppTreeCache: Map<string, boolean>
+    gitCache?: object
+}): Promise<boolean> => {
+    const { fs, dir, treeOid, treeCache, cppTreeCache, gitCache } = options
+    const known = cppTreeCache.get(treeOid)
+    if (known !== undefined) return known
+
+    const entries = await readTreeCached(fs, dir, treeOid, treeCache, gitCache)
+    let found = entries.some((entry) => entry.type === 'blob' && isCppSourcePath(entry.path))
+    for (const entry of entries) {
+        if (found) break
+        if (entry.type === 'tree' && !shouldSkipDir(entry.path)) {
+            found = await hasCppSources({ ...options, treeOid: entry.oid })
+        }
+    }
+    cppTreeCache.set(treeOid, found)
+    return found
 }
 
 interface CommitContribution {
     languageAdded: Record<string, number>
     languageRemoved: Record<string, number>
-    totalDelta: number
     totalAdded: number
     totalRemoved: number
 }
 
+/**
+ * Lines a commit added and removed, compared with its parent. Both sides of the diff use the commit's own `.h` mapping,
+ * so a header edit lands on one language and a C/C++ flip alone (no lines written) isn't counted as activity.
+ */
 export const computeCommitContribution = async (options: {
     fs: FsClient
     dir: string
@@ -703,14 +718,11 @@ export const computeCommitContribution = async (options: {
     blobCache: Map<string, BlobCacheEntry>
     contentCache: Map<string, string>
     treeCache: Map<string, TreeEntry[]>
-    /**
-     * Whether the commit's own tree holds C++ sources. Both sides of the diff use the commit's `.h` mapping, so a
-     * header edit lands on one language and a C/C++ flip alone (no lines written) isn't counted as activity.
-     */
-    treeHasCppSources: boolean
+    /** Tree OID -> whether it holds C++ sources (shared across commits) */
+    cppTreeCache: Map<string, boolean>
     gitCache?: object
 }): Promise<CommitContribution> => {
-    const { fs, dir, commitOid, parentOid, blobCache, contentCache, treeCache, treeHasCppSources, gitCache } = options
+    const { fs, dir, commitOid, parentOid, blobCache, contentCache, treeCache, cppTreeCache, gitCache } = options
 
     // Read commit tree OIDs
     const currCommit = await git.readCommit({ fs, dir, oid: commitOid, cache: gitCache })
@@ -732,7 +744,11 @@ export const computeCommitContribution = async (options: {
         gitCache,
     })
 
-    const extensionMap = resolveHeaderLanguage(treeHasCppSources)
+    // Only headers depend on the rest of the tree, so most commits skip looking
+    const extensionMap = resolveHeaderLanguage(
+        diffEntries.some((entry) => isHeaderPath(entry.path)) &&
+            (await hasCppSources({ fs, dir, treeOid: currTreeOid, treeCache, cppTreeCache, gitCache })),
+    )
     const limit = createLimiter(8)
 
     const languageAdded: Record<string, number> = {}
@@ -842,7 +858,6 @@ export const computeCommitContribution = async (options: {
     return {
         languageAdded,
         languageRemoved,
-        totalDelta: totalAdded - totalRemoved,
         totalAdded,
         totalRemoved,
     }

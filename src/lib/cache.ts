@@ -1,5 +1,6 @@
 import { openDB, type IDBPDatabase } from 'idb'
 import type { AnalysisResult } from './types'
+import { upgradeResult } from './upgrade-result'
 import { repoUrlToFsName } from './url'
 
 const dbName = 'git-strata'
@@ -134,7 +135,7 @@ export const getResult = async (repoUrl: string): Promise<AnalysisResult | undef
             console.warn('[cache] Failed to update lastAccessed:', error)
         })
 
-    return entry.result
+    return upgradeResult(entry.result)
 }
 
 export const listCachedRepos = async (): Promise<CachedRepoInfo[]> => {

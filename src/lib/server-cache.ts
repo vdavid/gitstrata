@@ -1,4 +1,5 @@
 import { PUBLIC_SHARED_CACHE_URL } from '$app/env/public'
+import { upgradeResult } from './upgrade-result'
 import { readWriteKey } from './write-key'
 import type { AnalysisResult, SharedCacheEntry } from './types'
 
@@ -22,7 +23,7 @@ const gzipCompress = async (input: string): Promise<Blob> => {
 const isValidCacheEntry = (data: unknown): data is SharedCacheEntry => {
     if (typeof data !== 'object' || data === null) return false
     const obj = data as Record<string, unknown>
-    if (obj.version !== 1) return false
+    if (obj.version !== 1 && obj.version !== 2) return false
     if (typeof obj.repoUrl !== 'string') return false
     if (typeof obj.headCommit !== 'string') return false
     if (typeof obj.updatedAt !== 'string') return false
@@ -45,7 +46,7 @@ export const fetchServerResult = async (repoUrl: string): Promise<SharedCacheEnt
         if (!response.ok) return undefined
         const data: unknown = await response.json()
         if (!isValidCacheEntry(data)) return undefined
-        return data
+        return { ...data, result: upgradeResult(data.result) }
     } catch {
         return undefined
     }
@@ -66,7 +67,8 @@ export const uploadServerResult = async (
 
     try {
         const entry: SharedCacheEntry = {
-            version: 1,
+            // Tabs still running a build that can't read version 2 treat it as a miss
+            version: 2,
             repoUrl: result.repoUrl,
             headCommit: result.headCommit,
             result,

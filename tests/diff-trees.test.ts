@@ -345,7 +345,7 @@ describe('computeCommitContribution', () => {
         blobCache: new Map(),
         contentCache: new Map(),
         treeCache: new Map(),
-        treeHasCppSources: false,
+        cppTreeCache: new Map(),
     })
 
     it('counts all lines as added for root commit (no parent)', async () => {
@@ -353,7 +353,6 @@ describe('computeCommitContribution', () => {
 
         expect(result.totalAdded).toBe(3) // 3 lines in index.ts
         expect(result.totalRemoved).toBe(0)
-        expect(result.totalDelta).toBe(3)
         expect(result.languageAdded['typescript']).toBe(3)
         expect(Object.keys(result.languageRemoved)).toHaveLength(0)
     })
@@ -363,7 +362,6 @@ describe('computeCommitContribution', () => {
 
         expect(result.totalAdded).toBe(1) // 1 line in util.ts
         expect(result.totalRemoved).toBe(0)
-        expect(result.totalDelta).toBe(1)
         expect(result.languageAdded['typescript']).toBe(1)
     })
 
@@ -372,7 +370,6 @@ describe('computeCommitContribution', () => {
 
         expect(result.totalRemoved).toBe(3) // 3 lines in index.ts
         expect(result.totalAdded).toBe(0)
-        expect(result.totalDelta).toBe(-3)
         expect(result.languageRemoved['typescript']).toBe(3)
     })
 
@@ -382,22 +379,6 @@ describe('computeCommitContribution', () => {
         // util.ts went from 1 line to 3 lines → +2
         expect(result.totalAdded).toBe(2)
         expect(result.totalRemoved).toBe(0)
-        expect(result.totalDelta).toBe(2)
         expect(result.languageAdded['typescript']).toBe(2)
-    })
-
-    it('satisfies totalDelta = totalAdded - totalRemoved', async () => {
-        // Check across multiple commits
-        const commits = [
-            { oid: rootCommitOid, parent: undefined },
-            { oid: addCommitOid, parent: rootCommitOid },
-            { oid: deleteCommitOid, parent: addCommitOid },
-            { oid: modifyCommitOid, parent: deleteCommitOid },
-        ] as const
-
-        for (const { oid, parent } of commits) {
-            const result = await computeCommitContribution(makeOptions(oid, parent))
-            expect(result.totalDelta).toBe(result.totalAdded - result.totalRemoved)
-        }
     })
 })

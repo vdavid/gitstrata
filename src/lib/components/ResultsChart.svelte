@@ -1,5 +1,6 @@
 <script lang="ts">
     import { browser } from '$app/env'
+    import { accumulateContributorLines, sumContributorLines } from '#lib/contributors.js'
     import {
         computeLanguageBands,
         computePeakShares,
@@ -42,7 +43,7 @@
     let patternFills = $state(false)
     let showEraMarkers = $state(browser ? localStorage.getItem('gitstrata-era-markers') !== 'false' : true)
 
-    const hasContributorData = $derived(days.length > 0 && days[days.length - 1].contributors !== undefined)
+    const hasContributorData = $derived(days.length > 0 && days[days.length - 1].contributorAdded !== undefined)
 
     $effect(() => {
         if (browser) localStorage.setItem('gitstrata-era-markers', String(showEraMarkers))
@@ -738,9 +739,7 @@
     ): { shown: string[]; other: boolean } => {
         if (daysList.length === 0) return { shown: [], other: false }
         const last = daysList[daysList.length - 1]
-        if (!last.contributors) return { shown: [], other: false }
-
-        const sorted = Object.entries(last.contributors).sort(([, a], [, b]) => b - a)
+        const sorted = [...sumContributorLines(daysList)].sort(([, a], [, b]) => b - a)
 
         if (mode === 'top-10') {
             const top = sorted.slice(0, 10).map(([name]) => name)
@@ -771,7 +770,7 @@
         for (let i = 0; i < shown.length; i++) {
             const author = shown[i]
             const colorIdx = i % maxChartColors
-            const data = daysList.map((d) => Math.max(0, d.contributors?.[author] ?? 0))
+            const data = accumulateContributorLines(daysList, (name) => name === author).map((n) => Math.max(0, n))
             datasets.push({
                 label: contributorDisplayName(author),
                 data,
@@ -787,14 +786,9 @@
 
         if (hasOther) {
             const shownSet = new Set(shown)
-            const otherData = daysList.map((d) => {
-                if (!d.contributors) return 0
-                let sum = 0
-                for (const [name, lines] of Object.entries(d.contributors)) {
-                    if (!shownSet.has(name)) sum += lines
-                }
-                return Math.max(0, sum)
-            })
+            const otherData = accumulateContributorLines(daysList, (name) => !shownSet.has(name)).map((n) =>
+                Math.max(0, n),
+            )
             datasets.push({
                 label: 'Other contributors',
                 data: otherData,

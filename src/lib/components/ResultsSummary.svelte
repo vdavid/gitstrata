@@ -21,12 +21,7 @@
 
     const formattedTotal = $derived(totalLines.toLocaleString('en-US').replace(/,/g, '\u2009'))
 
-    /** Count commits from days that have actual commits (not gap-filled) */
-    const totalCommits = $derived(
-        days
-            .filter((d) => d.comments.length === 0 || d.comments[0] !== '-')
-            .reduce((sum, d) => sum + d.comments.length, 0),
-    )
+    const totalCommits = $derived(days.reduce((sum, d) => sum + d.commitCount, 0))
 
     const formattedCommits = $derived(totalCommits.toLocaleString('en-US').replace(/,/g, '\u2009'))
 
@@ -184,11 +179,11 @@
 
         const startLabel = `${monthNames[firstDate.getMonth()]} ${firstDate.getFullYear()}`
 
-        // Dead repo detection: find last day with actual commits (not gap-filled)
+        // Dead repo detection: find the last day when somebody wrote a commit
         let lastCommitDate = lastDate
         for (let i = days.length - 1; i >= 0; i--) {
             const d = days[i]
-            if (d.comments.length > 0 && !(d.comments.length === 1 && d.comments[0] === '-')) {
+            if (d.commitCount > 0) {
                 lastCommitDate = new Date(d.date)
                 break
             }
@@ -226,7 +221,9 @@
         if (days.length < 2) return { date: '', growth: 0 }
         let maxGrowth = 0
         let maxDate = ''
-        for (let i = 1; i < days.length; i++) {
+        // The first code to land is where the repo starts, not growth
+        const firstDayWithCode = days.findIndex((d) => d.total > 0)
+        for (let i = firstDayWithCode + 1; i > 0 && i < days.length; i++) {
             const diff = days[i].total - days[i - 1].total
             if (diff > maxGrowth) {
                 maxGrowth = diff

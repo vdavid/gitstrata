@@ -4,16 +4,13 @@ import git, { type FsClient, type ReadCommitResult } from 'isomorphic-git'
 interface CommitEntry {
     hash: string
     author: string // "Name <email>" (mailmap-normalized)
-    message: string
-    timestamp: number // unix seconds, for ordering within a day
+    timestamp: number // unix seconds
     parentOids: string[] // OIDs of parent commits (from commit.commit.parent)
 }
 
-/** All commits of one UTC author date. Every list is oldest-first, see `sortOldestFirst`. */
+/** All commits written on one UTC author date, oldest first. */
 export interface DailyCommit {
     date: string // YYYY-MM-DD
-    hash: string // OID of the latest commit that day
-    messages: string[]
     authors: string[] // Deduplicated "Name <email>" strings for this day
     commits: CommitEntry[] // ALL commits this day
 }
@@ -140,7 +137,7 @@ export class CompactOidSet {
 const defaultBatchSize = 5000
 
 /** Let queued tasks run. Reads served from memory only queue microtasks, which would hold back a cancel message. */
-const yieldToEventLoop = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+export const yieldToEventLoop = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 /**
  * Visit every commit reachable from `ref` exactly once, in no meaningful order. Returns the set of visited OIDs.
@@ -197,46 +194,12 @@ export const collectAncestorOids = (options: {
     batchSize?: number
 }): Promise<CompactOidSet> => walkHistory({ ...options, visit: () => {} })
 
-/** Order commits that share a timestamp: parents before children, and by OID where ancestry doesn't decide. */
-const orderByAncestry = (commits: CommitEntry[]): CommitEntry[] => {
-    const byOid = [...commits].sort((a, b) => (a.hash < b.hash ? -1 : 1))
-    const pending = new Map(byOid.map((commit) => [commit.hash, commit]))
-    const ordered: CommitEntry[] = []
-    for (const start of byOid) {
-        if (!pending.has(start.hash)) continue
-        // Explicit stack: an imported repo can have thousands of commits in one second
-        const stack = [start]
-        while (stack.length > 0) {
-            const commit = stack[stack.length - 1]
-            const parentOid = commit.parentOids.find((oid) => pending.has(oid))
-            const parent = parentOid === undefined ? undefined : pending.get(parentOid)
-            if (parent) {
-                stack.push(parent)
-            } else {
-                stack.pop()
-                pending.delete(commit.hash)
-                ordered.push(commit)
-            }
-        }
-    }
-    return ordered
-}
-
 /**
- * Sort oldest first. The order depends only on the commits themselves, never on the walk, so a day looks the same
- * from every head that contains it. Roll-on relies on that to keep cached days.
+ * Oldest first, then by OID. The order depends only on the commits themselves, never on the walk, so a day looks the
+ * same from every head that contains it. Roll-on relies on that to keep cached days.
  */
-const sortOldestFirst = (commits: CommitEntry[]): CommitEntry[] => {
-    const byTime = [...commits].sort((a, b) => a.timestamp - b.timestamp)
-    const sorted: CommitEntry[] = []
-    let start = 0
-    for (let end = 1; end <= byTime.length; end++) {
-        if (end < byTime.length && byTime[end].timestamp === byTime[start].timestamp) continue
-        for (const commit of orderByAncestry(byTime.slice(start, end))) sorted.push(commit)
-        start = end
-    }
-    return sorted
-}
+const compareCommits = (a: CommitEntry, b: CommitEntry): number =>
+    a.timestamp - b.timestamp || (a.hash < b.hash ? -1 : 1)
 
 /** Get every commit reachable from `ref`, grouped by UTC author date, in chronological order (oldest first). */
 export const getCommitsByDate = async (options: {
@@ -260,7 +223,6 @@ export const getCommitsByDate = async (options: {
             const entry: CommitEntry = {
                 hash: oid,
                 author: normalizeAuthor(name, email),
-                message: commit.message.trim(),
                 timestamp,
                 parentOids: commit.parent,
             }
@@ -274,19 +236,13 @@ export const getCommitsByDate = async (options: {
     return [...dateToCommitsMap]
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([date, unsorted]) => {
-            const commits = sortOldestFirst(unsorted)
-            return {
-                date,
-                hash: commits[commits.length - 1].hash,
-                messages: commits.map((commit) => commit.message),
-                authors: [...new Set(commits.map((commit) => commit.author))],
-                commits,
-            }
+            const commits = unsorted.sort(compareCommits)
+            return { date, authors: [...new Set(commits.map((commit) => commit.author))], commits }
         })
 }
 
 /** Format a unix timestamp (seconds) to YYYY-MM-DD */
-const formatDate = (timestamp: number): string => {
+export const formatDate = (timestamp: number): string => {
     const d = new Date(timestamp * 1000)
     const year = d.getUTCFullYear()
     const month = String(d.getUTCMonth() + 1).padStart(2, '0')
@@ -315,22 +271,27 @@ export const generateConsecutiveDates = (startDate: string, endDate: string): st
     return dates
 }
 
+/** One calendar day: what was written, and what the default branch held at the end of it. */
+export interface TimelineDay {
+    date: string
+    /** Undefined when nobody wrote a commit that day */
+    commit: DailyCommit | undefined
+    /** Tip of the default branch at the end of the day. Undefined before anything landed. */
+    tipOid: string | undefined
+}
+
 /**
- * Fill date gaps in daily commits.
- * For dates between commits that have no data, returns undefined
- * (the caller carries forward the previous day's stats).
+ * List every day from the first commit written or landed to the last one. The two can differ on both ends: a merged-in
+ * project can be older than the default branch, and work can land after the last commit was written.
  */
-export const fillDateGaps = (dailyCommits: DailyCommit[]): Array<{ date: string; commit: DailyCommit | undefined }> => {
-    if (dailyCommits.length === 0) return []
+export const buildTimeline = (dailyCommits: DailyCommit[], dayToTipMap: ReadonlyMap<string, string>): TimelineDay[] => {
+    const datesWithEvents = [...dailyCommits.map((day) => day.date), ...dayToTipMap.keys()].sort()
+    if (datesWithEvents.length === 0) return []
 
-    const firstDate = dailyCommits[0].date
-    const lastDate = dailyCommits[dailyCommits.length - 1].date
-    const allDates = generateConsecutiveDates(firstDate, lastDate)
-
-    const commitMap = new Map(dailyCommits.map((c) => [c.date, c]))
-
-    return allDates.map((date) => ({
-        date,
-        commit: commitMap.get(date),
-    }))
+    const dateToCommitMap = new Map(dailyCommits.map((day) => [day.date, day]))
+    let tipOid: string | undefined
+    return generateConsecutiveDates(datesWithEvents[0], datesWithEvents[datesWithEvents.length - 1]).map((date) => {
+        tipOid = dayToTipMap.get(date) ?? tipOid
+        return { date, commit: dateToCommitMap.get(date), tipOid }
+    })
 }

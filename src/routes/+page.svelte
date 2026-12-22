@@ -7,6 +7,7 @@
     import { parseRepoUrl, parseRepoFromPathname } from '#lib/url.js'
     import { isSelfHostedProxy } from '#lib/cors-proxy.js'
     import { githubTokenState } from '#lib/github-token.svelte.js'
+    import { listActiveDays } from '#lib/active-days.js'
     import { formatBytes, getResult, listCachedRepos, saveResult } from '#lib/cache.js'
     import { saveVisit } from '#lib/recent-repos.js'
     import { fetchServerResult, uploadServerResult } from '#lib/server-cache.js'
@@ -76,13 +77,12 @@
     }
 
     const trackRunDone = (done: AnalysisResult, uploaded: boolean) => {
-        const isGapDay = (d: DayStats) => d.comments.length === 1 && d.comments[0] === '-'
         trackEvent('analysis-done', {
             repo: repoLabel(done.repoUrl),
             mode: runSource === 'fresh' ? 'full' : 'roll-on',
             seconds: Math.round((Date.now() - runStartedAt) / 1000),
             days: done.days.length,
-            commits: done.days.reduce((sum, d) => sum + (isGapDay(d) ? 0 : d.comments.length), 0),
+            commits: done.days.reduce((sum, d) => sum + d.commitCount, 0),
             uploaded,
         })
     }
@@ -650,9 +650,8 @@
     const isStreaming = $derived(phase === 'processing' && !result)
     let chartHighlightDate = $state<string | null>(null)
 
-    /** Only days with actual commits (excludes gap-filled carry-forward days) */
-    const commitDays = $derived(displayDays.filter((d) => d.comments.length === 0 || d.comments[0] !== '-'))
-    const totalCommitCount = $derived(commitDays.reduce((sum, d) => sum + d.comments.length, 0))
+    const activeDays = $derived(listActiveDays(displayDays))
+    const totalCommitCount = $derived(displayDays.reduce((sum, d) => sum + d.commitCount, 0))
 
     const displayRepoSlug = $derived.by(() => {
         const input = result?.repoUrl ?? lastRepoInput
@@ -1002,12 +1001,12 @@
                         class="cursor-pointer select-none py-2 text-sm text-foreground-secondary hover:text-foreground transition-colors"
                         style="font-family: var(--font-mono); font-size: 0.875rem; letter-spacing: 0.02em; transition-duration: var(--duration-fast);"
                     >
-                        Data table ({commitDays.length}
-                        {commitDays.length === 1 ? 'day' : 'days'}, data from {totalCommitCount}
+                        Data table ({activeDays.length}
+                        {activeDays.length === 1 ? 'day' : 'days'}, data from {totalCommitCount}
                         {totalCommitCount === 1 ? 'commit' : 'commits'})
                     </summary>
                     <div class="mt-4">
-                        <ResultsTable days={commitDays} repoUrl={result?.repoUrl} />
+                        <ResultsTable days={activeDays} repoUrl={result?.repoUrl} />
                     </div>
                 </details>
             {/if}
