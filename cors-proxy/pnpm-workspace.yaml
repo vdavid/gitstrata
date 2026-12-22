@@ -10,3 +10,6 @@
 allowBuilds:
     esbuild: true
     workerd: true
+
+# Only install versions that have been out for 3 days (in minutes). Same as in the repo root.
+minimumReleaseAge: 4320

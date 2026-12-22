@@ -29,14 +29,24 @@ jobs:
                         - 'src/**'
                         - 'static/**'
                         - 'functions/**'
+                        - 'tests/**'
                         - 'package.json'
                         - 'pnpm-lock.yaml'
+                        - 'pnpm-workspace.yaml'
                         - 'vite.config.ts'
                         - 'tsconfig.json'
+                        - 'eslint.config.js'
+                        - 'knip.config.ts'
+                        - 'mise.toml'
+                        - '.github/workflows/ci.yml'
                       cors-proxy:
                         - 'cors-proxy/**'
+                        - 'mise.toml'
+                        - '.github/workflows/ci.yml'
                       scripts:
                         - 'scripts/**'
+                        - 'mise.toml'
+                        - '.github/workflows/ci.yml'
 
     frontend:
         name: Frontend

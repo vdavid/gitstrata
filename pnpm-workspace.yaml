@@ -5,3 +5,7 @@
 # default. The check runner parses `pnpm exec prettier --list-different` stdout as a file list, so
 # that noise reads as "unformatted files". Disabling the pre-run verification keeps stdout clean.
 verifyDepsBeforeRun: false
+
+# Only install versions that have been out for 3 days (in minutes). Renovate waits as long (`renovate.json`), and this
+# covers what it can't see, like transitive dependencies in lock file maintenance.
+minimumReleaseAge: 4320

@@ -1,0 +1,96 @@
+{
+    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+    "extends": ["config:recommended"],
+    "schedule": ["before 6am on monday"],
+    "timezone": "Europe/Stockholm",
+    "automerge": true,
+    "platformAutomerge": false,
+    "automergeSchedule": ["at any time"],
+    "minimumReleaseAge": "3 days",
+    "minimumReleaseAgePackageManagerSync": true,
+    "postUpdateOptions": ["pnpmDedupe", "gomodTidy"],
+    "lockFileMaintenance": {
+        "enabled": true,
+        "schedule": ["before 6am on monday"]
+    },
+    "rebaseWhen": "conflicted",
+    "customManagers": [
+        {
+            "description": "The Go analyzers the check runner shells out to are pinned as `@vX.Y.Z` string literals inside `EnsureGoTool(...)` calls, so no manager sees them. `packageName` captures the module root (`honnef.co/go/tools`) because the goproxy 404s on a package path, while `depName` keeps the full install path so the line can be written back verbatim.",
+            "customType": "regex",
+            "managerFilePatterns": ["scripts/check/checks/*.go"],
+            "matchStrings": [
+                "EnsureGoTool\\(\\s*[^,]+,\\s*\"[^\"]*\",\\s*\"(?<depName>(?<packageName>[^\"@]+?)(?:/cmd/[^\"@/]+)?)@(?<currentValue>v[^\"]+)\""
+            ],
+            "autoReplaceStringTemplate": "{{{depName}}}@{{{newValue}}}",
+            "datasourceTemplate": "go",
+            "depTypeTemplate": "go-check-tool"
+        }
+    ],
+    "packageRules": [
+        {
+            "description": "Root app deps, plus anything the rules below don't regroup.",
+            "matchUpdateTypes": ["patch", "minor", "pin", "digest"],
+            "groupName": "app non-major updates"
+        },
+        {
+            "description": "The CORS proxy has its own lockfile and CI job, so it lands apart from the app.",
+            "matchFileNames": ["cors-proxy/**"],
+            "matchUpdateTypes": ["patch", "minor", "pin", "digest"],
+            "groupName": "CORS proxy non-major updates"
+        },
+        {
+            "description": "Go toolchain (`mise.toml` and `go.mod`), modules, and staticcheck move together: staticcheck can't decode export data from a Go newer than it knows.",
+            "matchFileNames": ["scripts/check/**"],
+            "matchUpdateTypes": ["patch", "minor", "pin", "digest"],
+            "groupName": "Go checker"
+        },
+        {
+            "matchManagers": ["mise"],
+            "matchDepNames": ["go"],
+            "matchUpdateTypes": ["patch", "minor", "pin", "digest"],
+            "groupName": "Go checker"
+        },
+        {
+            "matchManagers": ["github-actions"],
+            "matchUpdateTypes": ["patch", "minor", "pin", "digest", "pinDigest"],
+            "groupName": "GitHub Actions"
+        },
+        {
+            "description": "Formatters and linters land on their own: a bump can reformat or re-flag files all over the repo.",
+            "matchPackageNames": [
+                "prettier",
+                "/^prettier-plugin-/",
+                "eslint",
+                "@eslint/js",
+                "/^eslint-plugin-/",
+                "typescript-eslint",
+                "knip"
+            ],
+            "matchUpdateTypes": ["patch", "minor", "pin", "digest"],
+            "groupName": "linters and formatters"
+        },
+        {
+            "description": "Majors open monthly, one PR each, so one that needs code changes doesn't hold back the rest. They wait for a human, because a merge to `main` deploys, and CI doesn't try the app in a browser.",
+            "automerge": false,
+            "matchUpdateTypes": ["major"],
+            "schedule": ["before 6am on the first day of the month"]
+        },
+        {
+            "description": "pnpm is pinned in both `packageManager` fields and `mise.toml`, and has to match across them.",
+            "matchPackageNames": ["pnpm"],
+            "groupName": "pnpm"
+        },
+        {
+            "description": "TypeScript stays below 7: `typescript-eslint` loads its JS compiler API, which 7 doesn't ship, and caps its peer range at `<6.1.0` (checked 2026-12-22). Lift this once `npm view typescript-eslint peerDependencies` covers 7.",
+            "matchPackageNames": ["typescript"],
+            "allowedVersions": "<7"
+        }
+    ],
+    "vulnerabilityAlerts": {
+        "enabled": true,
+        "schedule": ["at any time"],
+        "automerge": true,
+        "minimumReleaseAge": "3 days"
+    }
+}

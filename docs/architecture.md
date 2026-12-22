@@ -52,6 +52,11 @@ Details: [`functions/CLAUDE.md`](../functions/CLAUDE.md)
 | `scripts/` | Go-based check runner |
 | `tests/`   | Vitest (unit)         |
 
+Renovate (`renovate.json`) updates the app, `cors-proxy/`, the Go checker (its module, and the staticcheck pin in the
+source), `mise.toml`, and GitHub Actions, after a 3-day wait. Non-major updates merge themselves on green CI, and a
+merge to `main` deploys, so keep CI's path filters covering every file Renovate edits. Majors wait for a human.
+TypeScript stays below 7 until `typescript-eslint` supports it.
+
 ## Cross-cutting patterns
 
 - **Web Worker isolation** — All git operations and line counting run in a dedicated Web Worker (via Comlink). The main
