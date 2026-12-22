@@ -192,8 +192,13 @@ a Web Worker.
   localStorage under `gitstrata-era-markers`) controls the `eraMarkersPlugin`. Pattern fills are hidden when velocity is
   enabled or contributors tab is active.
 - `components/chart-era-markers-plugin.ts` — Chart.js plugin that draws vertical dashed lines at AI-era milestones
-  (Copilot GA '22, Agentic era '25, Opus 4.5 '25). Only renders markers within the repo's date range. Reads CSS
-  variables for colors and font.
+  (Copilot GA '22, Agentic era '25, each Opus release from 4.5 on). Only renders markers within the repo's date range.
+  Reads CSS variables for colors and font.
+- `components/era-markers.ts` — The marker list and the pure label layout (`layoutEraMarkerLabels`), tested in
+  `tests/era-markers.test.ts`. Labels that would collide go to a second row or nudge left a little, then the closest
+  Opus releases merge into a range ("Opus 4.6–4.8"), and a label is left out only when neither helps. Zooming in splits
+  ranges again. The `responsivePadding` plugin in `ResultsChart.svelte` reserves the height for both rows. To add an
+  Opus release, take the date from Anthropic's release notes (linked in the file) and extend the list in the test.
 - `components/ResultsSummary.svelte` — 6 summary stat cards: Total lines, Prod/test split, Average growth, Age, Peak
   day, Contributors. The Age card includes a "last active" line that appears when the last meaningful code change (>10
   non-meta lines delta) differs from the last commit date by >30 days. The Contributors card aggregates unique authors

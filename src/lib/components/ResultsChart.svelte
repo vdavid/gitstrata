@@ -767,8 +767,8 @@
         id: 'responsivePadding',
         beforeLayout(chart: ChartType) {
             const w = chart.width
-            // 56px at 768px+, linearly increasing to ~100px at 320px
-            const top = w >= 768 ? 56 : Math.round(56 + ((768 - w) / (768 - 320)) * 44)
+            // 68px at 768px+, linearly increasing to ~112px at 320px. Includes two rows of era marker labels.
+            const top = w >= 768 ? 68 : Math.round(68 + ((768 - w) / (768 - 320)) * 44)
             chart.options.layout = { padding: { top } }
         },
     }
@@ -801,7 +801,7 @@
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
-                layout: { padding: { top: 56 } }, // overridden by responsivePadding plugin
+                layout: { padding: { top: 68 } }, // overridden by responsivePadding plugin
                 animation: reducedMotion ? false : { duration: 400 },
                 interaction: {
                     mode: 'index',
@@ -1049,7 +1049,7 @@
             onclick={() => (showEraMarkers = !showEraMarkers)}
             aria-pressed={showEraMarkers}
             class="strata-chip"
-            title="Show industry AI milestones (Copilot GA, agentic era, Opus 4.5) as vertical markers"
+            title="Show industry AI milestones (Copilot GA, agentic era, Opus releases) as vertical markers"
         >
             Era markers
         </button>
@@ -1068,7 +1068,7 @@
 
     <!-- Chart canvas + overlay strip -->
     <div
-        class="relative h-[22rem] w-full p-4 sm:h-[24rem] md:h-96 lg:h-[28rem] xl:h-[32rem]"
+        class="relative h-[22.75rem] w-full p-4 sm:h-[24.75rem] lg:h-[28.75rem] xl:h-[32.75rem]"
         role="img"
         aria-label={ariaLabel}
         ontouchend={handleTouchEnd}

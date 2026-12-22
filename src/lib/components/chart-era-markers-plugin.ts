@@ -1,4 +1,5 @@
 import type { Chart, ChartType, Plugin } from 'chart.js'
+import { eraMarkers, layoutEraMarkerLabels } from './era-markers'
 
 interface EraMarkersOptions {
     enabled?: boolean
@@ -13,11 +14,7 @@ declare module 'chart.js' {
     }
 }
 
-const eraMarkers = [
-    { date: '2022-06-21', label: "Copilot '22", ariaLabel: 'Copilot general availability, June 2022' },
-    { date: '2025-01-01', label: "Agentic '25", ariaLabel: 'Agentic era, January 2025' },
-    { date: '2025-11-24', label: "Opus '25", ariaLabel: 'Opus 4.5, November 2025' },
-]
+const labelRowHeight = 12
 
 const getCssVar = (name: string): string => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 
@@ -41,34 +38,41 @@ export const eraMarkersPlugin: Plugin<'line', EraMarkersOptions> = {
         const color = getCssVar('--color-foreground-tertiary')
         const fontFamily = getCssVar('--font-mono').split(',')[0].replace(/'/g, '')
 
-        for (const marker of eraMarkers) {
+        const placed = eraMarkers.flatMap((marker) => {
             const markerTime = new Date(marker.date).getTime()
-            if (markerTime < firstTime || markerTime > lastTime) continue
+            if (markerTime < firstTime || markerTime > lastTime) return []
 
-            const xPixel = chart.scales.x.getPixelForValue(markerTime)
-
+            const x = chart.scales.x.getPixelForValue(markerTime)
             // Skip if outside the visible chart area
-            if (xPixel < left || xPixel > right) continue
+            return x < left || x > right ? [] : [{ marker, x }]
+        })
 
-            // Draw vertical dashed line
-            ctx.save()
+        ctx.save()
+
+        // Vertical dashed lines
+        ctx.lineWidth = 1
+        ctx.strokeStyle = color + '40'
+        ctx.setLineDash([6, 4])
+        for (const { x } of placed) {
             ctx.beginPath()
-            ctx.moveTo(xPixel, top)
-            ctx.lineTo(xPixel, chart.chartArea.bottom)
-            ctx.lineWidth = 1
-            ctx.strokeStyle = color + '40'
-            ctx.setLineDash([6, 4])
+            ctx.moveTo(x, top)
+            ctx.lineTo(x, chart.chartArea.bottom)
             ctx.stroke()
-            ctx.restore()
-
-            // Draw label at the top of the chart area
-            ctx.save()
-            ctx.font = `10px ${fontFamily}`
-            ctx.textAlign = 'center'
-            ctx.textBaseline = 'bottom'
-            ctx.fillStyle = color
-            ctx.fillText(marker.label, xPixel, top - 4)
-            ctx.restore()
         }
+
+        // Labels above the chart area
+        ctx.font = `10px ${fontFamily}`
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'bottom'
+        ctx.fillStyle = color
+        const labels = layoutEraMarkerLabels(placed, (text) => ctx.measureText(text).width, {
+            left: 0,
+            right: chart.width,
+        })
+        for (const { text, x, row } of labels) {
+            ctx.fillText(text, x, top - 4 - row * labelRowHeight)
+        }
+
+        ctx.restore()
     },
 }

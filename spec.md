@@ -173,7 +173,8 @@ always gets light gray. Each language also gets a lighter tint for its test laye
   example, "5k/day"), is not stacked, and can go negative.
 
 **Era markers** — a toggleable overlay (persisted to localStorage) that draws vertical dashed lines at AI-era milestones
-(Copilot GA 2022, Agentic era 2025, Opus 4.5 2025). Only markers within the repo's date range are shown. Works in all
+(Copilot GA 2022, Agentic era 2025, and each Claude Opus release from 4.5 on). Only markers within the repo's date range
+are shown. Labels never overlap: close ones use a second row, then merge into ranges like "Opus 4.6–4.8". Works in all
 view modes.
 
 #### Summary stats (above the chart, 6 cards in a grid)
