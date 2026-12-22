@@ -33,7 +33,7 @@ Core structure:
   first-party (`/u/*`) so adblockers don't strip it. See `functions/CLAUDE.md`.
 - `scripts/` - Go-based check runner (`scripts/check/`) and reference LoC counter (read-only)
 - `static/` - Static assets
-- `tests/` - Unit tests (Vitest) and end-to-end tests (Playwright)
+- `tests/` - Unit tests (Vitest)
 - `docs/` - Dev docs
     - `specs/` - Feature plans and specs
     - `style-guide.md` - Writing and code style rules

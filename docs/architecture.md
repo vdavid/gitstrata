@@ -45,10 +45,10 @@ Details: [`functions/CLAUDE.md`](../functions/CLAUDE.md)
 
 ## Tooling
 
-| Directory  | Purpose                          |
-| ---------- | -------------------------------- |
-| `scripts/` | Go-based check runner            |
-| `tests/`   | Vitest (unit) + Playwright (e2e) |
+| Directory  | Purpose               |
+| ---------- | --------------------- |
+| `scripts/` | Go-based check runner |
+| `tests/`   | Vitest (unit)         |
 
 ## Cross-cutting patterns
 
