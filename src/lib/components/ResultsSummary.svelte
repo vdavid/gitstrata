@@ -322,11 +322,11 @@
                     </p>
                 </div>
                 <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" style="flex-shrink: 0;">
-                    <title
-                        >Prod: {prodTestSplit.prod.toLocaleString('en-US')} lines, Test: {prodTestSplit.test.toLocaleString(
+                    <title>
+                        Prod: {prodTestSplit.prod.toLocaleString('en-US')} lines, Test: {prodTestSplit.test.toLocaleString(
                             'en-US',
-                        )} lines</title
-                    >
+                        )} lines
+                    </title>
                     {#if prodTestSplit.testPct === 0}
                         <circle cx="16" cy="16" r="14" fill="var(--color-accent)" />
                     {:else if prodTestSplit.prodPct === 0}
@@ -373,11 +373,11 @@
             </p>
             {#if growthTrend !== 'neutral'}
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="flex-shrink: 0;">
-                    <title
-                        >{growthTrend === 'up'
+                    <title>
+                        {growthTrend === 'up'
                             ? '30-day growth is higher than the 90-day average'
-                            : '30-day growth is lower than the 90-day average'}</title
-                    >
+                            : '30-day growth is lower than the 90-day average'}
+                    </title>
                     {#if growthTrend === 'up'}
                         <path
                             d="M8 3 L8 13 M4 7 L8 3 L12 7"

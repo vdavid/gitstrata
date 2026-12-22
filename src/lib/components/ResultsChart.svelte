@@ -1020,29 +1020,39 @@
             <button
                 onclick={() => (languageSubMode = 'all')}
                 aria-pressed={languageSubMode === 'all'}
-                class="strata-chip">All</button
+                class="strata-chip"
             >
+                All
+            </button>
             <button
                 onclick={() => (languageSubMode = 'prod-vs-test')}
                 aria-pressed={languageSubMode === 'prod-vs-test'}
-                class="strata-chip">Prod vs test</button
+                class="strata-chip"
             >
+                Prod vs test
+            </button>
             <button
                 onclick={() => (languageSubMode = 'languages-only')}
                 aria-pressed={languageSubMode === 'languages-only'}
-                class="strata-chip">Languages only</button
+                class="strata-chip"
             >
+                Languages only
+            </button>
         {:else}
             <button
                 onclick={() => (contributorSubMode = 'all-contributors')}
                 aria-pressed={contributorSubMode === 'all-contributors'}
-                class="strata-chip">All contributors</button
+                class="strata-chip"
             >
+                All contributors
+            </button>
             <button
                 onclick={() => (contributorSubMode = 'top-10')}
                 aria-pressed={contributorSubMode === 'top-10'}
-                class="strata-chip">Top 10</button
+                class="strata-chip"
             >
+                Top 10
+            </button>
         {/if}
         <div class="flex-1"></div>
         <button
@@ -1097,9 +1107,9 @@
                         ></span>
                         <span class="hidden sm:inline">{item.label}:</span>
                         <span class="sm:hidden">{abbreviateLabel(item.label)}:</span>
-                        <span class="text-foreground"
-                            >{velocityEnabled ? formatDelta(item.value) : formatStripNumber(item.value)}</span
-                        >
+                        <span class="text-foreground">
+                            {velocityEnabled ? formatDelta(item.value) : formatStripNumber(item.value)}
+                        </span>
                         {#if !velocityEnabled}
                             <span class="hidden sm:inline text-foreground-tertiary">({item.pct}%)</span>
                         {/if}
